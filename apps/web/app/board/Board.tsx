@@ -8,6 +8,7 @@ import { BoardMenu } from "./BoardMenu";
 import { CommentMenu, Comments, useCommentKey } from "./Comments";
 import { useClipboard } from "./clipboard";
 import { HistoryPanel } from "./HistoryPanel";
+import { TemplatesIcon } from "./icons";
 import { Minimap } from "./Minimap";
 import { type OpenBoard, openBoard } from "./open-board";
 import { PresenceBar } from "./PresenceBar";
@@ -16,6 +17,7 @@ import { loadUserId } from "./presence";
 import { SearchPanel, useSearchKey } from "./SearchPanel";
 import { SelectionPanel } from "./SelectionPanel";
 import { ShortcutsHelp, useHelpKey } from "./ShortcutsHelp";
+import { TemplatesDialog } from "./TemplatesDialog";
 import { Toolbar } from "./Toolbar";
 import { getThemeChoice, useThemeChoice } from "./theme";
 import { useEngineState } from "./useEngineState";
@@ -51,6 +53,8 @@ export function Board({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [placing, setPlacing] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const openTemplates = useCallback(() => setTemplatesOpen(true), []);
   const openHelp = useCallback(() => setHelpOpen(true), []);
   const closeHelp = useCallback(() => setHelpOpen(false), []);
   useHelpKey(openHelp);
@@ -197,6 +201,7 @@ export function Board({
             onImage={(file) => void addImage(file)}
             onHelp={openHelp}
             onHistory={() => setHistoryOpen(true)}
+            onTemplates={openTemplates}
             board={session.board}
             placing={placing}
             onPlace={togglePlacing}
@@ -238,6 +243,15 @@ export function Board({
             account={account}
           />
           <BoardStatus engine={session.engine} board={session.board} />
+          <StartHint engine={session.engine} board={session.board} onTemplates={openTemplates} />
+          <TemplatesDialog
+            engine={session.engine}
+            open={templatesOpen}
+            onClose={() => {
+              setTemplatesOpen(false);
+              containerRef.current?.focus();
+            }}
+          />
         </>
       )}
       {imageNotice && (
@@ -256,6 +270,7 @@ function Panels({
   onImage,
   onHelp,
   onHistory,
+  onTemplates,
   board,
   placing,
   onPlace,
@@ -266,6 +281,7 @@ function Panels({
   onImage: (file: File) => void;
   onHelp: () => void;
   onHistory: () => void;
+  onTemplates: () => void;
   board: OpenBoard;
   placing: boolean;
   onPlace: () => void;
@@ -285,6 +301,7 @@ function Panels({
       <Toolbar
         engine={engine}
         onImage={onImage}
+        onTemplates={onTemplates}
         comments={
           <CommentMenu
             count={threads.filter((t) => !t.resolved).length}
@@ -304,6 +321,40 @@ function Panels({
       />
       <Minimap engine={engine} />
     </>
+  );
+}
+
+/**
+ * On an empty board that's loaded and can be edited, a button to start
+ * from a template. It goes once there's anything on the board.
+ */
+function StartHint({
+  engine,
+  board,
+  onTemplates,
+}: {
+  engine: Engine;
+  board: OpenBoard;
+  onTemplates: () => void;
+}) {
+  const empty = useEngineState(engine, (s) => s.shapeCount === 0, false);
+  const readOnly = useEngineState(engine, (s) => s.readOnly, true);
+  const status = useSyncExternalStore<SyncStatus>(
+    board.status.subscribe,
+    board.status.get,
+    () => "connecting",
+  );
+  if (!empty || readOnly || board.role !== "edit" || status !== "online") return null;
+  return (
+    <button
+      type="button"
+      className="panel start-hint"
+      data-testid="start-template"
+      onClick={onTemplates}
+    >
+      <TemplatesIcon />
+      Start from a template
+    </button>
   );
 }
 

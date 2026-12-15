@@ -45,8 +45,8 @@ export default defineConfig({
         PORT: String(realtimePort),
         HOST: "127.0.0.1",
         NIRO_SECRET: secret,
-        // Low, so a test can fill a board. No other test uses more than a few shapes.
-        NIRO_MAX_SHAPES: "8",
+        // Low, so a test can fill a board; enough for the biggest template.
+        NIRO_MAX_SHAPES: "64",
       },
       reuseExistingServer: !process.env.CI,
     },

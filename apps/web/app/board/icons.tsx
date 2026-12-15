@@ -167,6 +167,15 @@ export const ImageIcon = () => (
   </Icon>
 );
 
+export const TemplatesIcon = () => (
+  <Icon>
+    <rect x="3" y="3" width="6" height="8" rx="1" />
+    <rect x="11" y="3" width="6" height="4" rx="1" />
+    <rect x="3" y="13" width="6" height="4" rx="1" />
+    <rect x="11" y="9" width="6" height="8" rx="1" />
+  </Icon>
+);
+
 export const SunIcon = () => (
   <Icon>
     <circle cx="10" cy="10" r="3.2" />

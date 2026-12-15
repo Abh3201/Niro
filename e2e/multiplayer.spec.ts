@@ -109,9 +109,9 @@ test("a full board turns read-only for everyone, and says why", async ({ browser
   await openBoard(alice.page);
   await join(bob.page, alice.page.url());
 
-  // The e2e server allows 8 shapes a board: draw one, then double it three times.
+  // The e2e server allows 64 shapes a board: draw one, then double it six times.
   await drawRectangle(alice.page, { x: 100, y: 100 }, { x: 160, y: 160 });
-  for (const count of [2, 4, 8]) {
+  for (const count of [2, 4, 8, 16, 32, 64]) {
     await alice.page.keyboard.press("ControlOrMeta+a");
     await alice.page.keyboard.press("ControlOrMeta+d");
     await expectStatus(bob.page, count, 0);
@@ -127,8 +127,8 @@ test("a full board turns read-only for everyone, and says why", async ({ browser
   await bob.page.keyboard.press("r");
   await drag(bob.page, { x: 600, y: 300 }, { x: 700, y: 400 });
   await alice.page.waitForTimeout(300);
-  await expectStatus(alice.page, 8, 8);
-  await expectStatus(bob.page, 8, 0);
+  await expectStatus(alice.page, 64, 64);
+  await expectStatus(bob.page, 64, 0);
 
   await alice.context.close();
   await bob.context.close();

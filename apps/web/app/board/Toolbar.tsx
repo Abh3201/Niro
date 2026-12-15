@@ -15,6 +15,7 @@ import {
   SelectIcon,
   ShapesIcon,
   StickyIcon,
+  TemplatesIcon,
   TextIcon,
   UndoIcon,
 } from "./icons";
@@ -43,10 +44,12 @@ const VIEW_TOOLS: readonly ToolName[] = ["select", "hand", "laser"];
 export function Toolbar({
   engine,
   onImage,
+  onTemplates,
   comments,
 }: {
   engine: Engine;
   onImage(file: File): void;
+  onTemplates(): void;
   comments: ReactNode;
 }) {
   const fileInput = useRef<HTMLInputElement>(null);
@@ -125,6 +128,15 @@ export function Toolbar({
                 if (file) onImage(file);
               }}
             />
+            <button
+              type="button"
+              aria-label="Templates"
+              title="Templates: kanban, retrospective, flowchart and more"
+              data-testid="templates"
+              onClick={onTemplates}
+            >
+              <TemplatesIcon />
+            </button>
           </>
         )}
         {comments}
