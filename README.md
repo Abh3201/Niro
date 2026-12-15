@@ -16,6 +16,7 @@ An open source, self-hostable whiteboard in the spirit of Miro, and a project fo
 | Select | Click, Shift + click to add or remove, drag a marquee on empty space (or inside a frame, to pick what's in it), Ctrl/Cmd + `A` for all |
 | Move, resize, rotate | Drag the shape, a handle, or the round handle above it. Shift locks the axis, the aspect ratio or 15° steps. Arrow keys nudge (Shift: 10px). Esc cancels a drag. A shape being moved snaps to other shapes' edges and centers, with a guide line; hold Alt to move freely |
 | Edit | Panel at the top: color, outline and fill (solid, light with an edge, or edge only) for shapes, order, duplicate (Ctrl/Cmd + `D`), delete (`Delete`). `]` / `[` bring forward / send backward; with Shift, to the front / back |
+| Align | Select two or more shapes and open the align menu in the panel at the top: line up their edges or centers, space three or more evenly, or tidy them into a grid. Or Alt + `A` / `D` / `W` / `S` (left, right, top, bottom), Alt + `H` / `V` (centers), Alt + Shift + `H` / `V` (space evenly), Alt + Shift + `T` (tidy) |
 | Copy, paste | Ctrl/Cmd + `C`, `X`, `V`: shapes (with what's in them, arrows kept attached to copies) paste under the pointer, also into another board or tab, images included. Pasted text becomes a text shape |
 | Undo, redo | Ctrl/Cmd + `Z`, Ctrl/Cmd + Shift + `Z` or Ctrl + `Y`, or the buttons under the toolbar |
 | Pan | Scroll, two-finger trackpad scroll, space + drag, middle-button drag, the hand tool, or one finger on empty space on a touch screen |

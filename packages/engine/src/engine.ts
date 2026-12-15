@@ -19,6 +19,16 @@ import {
   type ShapeId,
 } from "@niro/doc";
 import { describeShape, nextInReadingOrder, ShapeList } from "./a11y";
+import {
+  type AlignEdge,
+  alignMoves,
+  arrangeUnits,
+  type DistributeAxis,
+  distributeMoves,
+  type Move,
+  tidyMoves,
+  type Unit,
+} from "./align";
 import { asDrawn, detachUnless } from "./arrows";
 import { transact } from "./board-tx";
 import {
@@ -125,6 +135,12 @@ export interface EngineState {
   readonly selectionText: TextStyle | null;
   /** Two or more shapes are selected, so they can be grouped. */
   readonly canGroup: boolean;
+  /**
+   * How many selected shapes aligning would move (a group counts once;
+   * locked shapes and attached arrows don't): two to align or tidy, three
+   * to space evenly.
+   */
+  readonly arrangeable: number;
   /** A group is selected, so it can be taken apart. */
   readonly canUngroup: boolean;
   readonly shapeCount: number;
@@ -255,6 +271,12 @@ export interface Engine {
   /** Turns bold, italic, underline or strikethrough on for the selection, or off when all of it has it. */
   toggleTextStyle(style: "bold" | "italic" | "underline" | "strike"): void;
   reorderSelection(direction: ReorderDirection): void;
+  /** Lines the selected shapes' edges or centers up with the outermost ones'. */
+  alignSelection(edge: AlignEdge): void;
+  /** Spaces the selected shapes evenly across or down, the outermost two staying put. */
+  distributeSelection(axis: DistributeAxis): void;
+  /** Tidies the selected shapes into a grid, in reading order. */
+  tidySelection(): void;
   /** Puts the selected shapes in a group, and selects it. */
   groupSelection(): void;
   /** Takes the selected groups apart, and selects what was in them. */
@@ -382,6 +404,16 @@ const NOTE_IMAGE_SHARE = 0.9;
 /** The tools that work on a board that can't be edited. */
 const VIEW_TOOLS: ReadonlySet<ToolName> = new Set(["select", "hand", "laser"]);
 
+/** Alt + these line the selection up (by key position, which Alt doesn't change on a Mac). */
+const ALIGN_KEYS: Readonly<Record<string, AlignEdge>> = {
+  KeyA: "left",
+  KeyD: "right",
+  KeyW: "top",
+  KeyS: "bottom",
+  KeyH: "center",
+  KeyV: "middle",
+};
+
 const TOOL_KEYS: Readonly<Record<string, ToolName>> = {
   v: "select",
   h: "hand",
@@ -453,6 +485,7 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     shapeGeo: "rectangle",
     selectionText: null,
     canGroup: false,
+    arrangeable: 0,
     canUngroup: false,
     shapeCount: scene.size,
     canUndo: doc.canUndo(),
@@ -583,6 +616,7 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     // While typing, the formatting where the caret is.
     selectionText: editingStyle() ?? sharedTextStyle(scene, ids),
     canGroup: outermost(scene, ids).length >= 2,
+    arrangeable: hasLocked(scene, ids) ? 0 : arrangeUnits(scene, ids).length,
     canUngroup: ids.some((id) => scene.get(id)?.type === "group"),
     selectionLabel: ids.length === 1 ? describeShape(scene, ids[0] as ShapeId) : "",
     selectionReactions: summarizeReactions(ids),
@@ -1246,6 +1280,45 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     });
   };
 
+  /** Moves each of `units` as `moves` says, in one undo step: what's in it goes along, and it joins or leaves frames as it lands. */
+  const applyMoves = (units: readonly Unit[], moves: ReadonlyMap<ShapeId, Move>) => {
+    if (moves.size === 0) return;
+    const moving = new Set(
+      withDescendants(
+        scene,
+        units.map((u) => u.shape.id),
+      ),
+    );
+    command((tx) => {
+      for (const unit of units) {
+        const move = moves.get(unit.shape.id);
+        if (!move) continue;
+        for (const id of movers(scene, [unit.shape.id])) {
+          const shape = scene.get(id);
+          if (!shape) continue;
+          tx.update(id, {
+            ...asDrawn(shape),
+            ...translate(shape, move.dx, move.dy),
+            ...detachUnless(shape, (target) => moving.has(target)),
+          });
+        }
+        for (const [id, patch] of reparentOnMove(scene, [unit.shape], moving, move.dx, move.dy))
+          tx.update(id, patch);
+      }
+    });
+  };
+
+  const arrange = (plan: (units: readonly Unit[]) => Map<ShapeId, Move>) => {
+    if (doc.readOnly || hasLocked(scene, state.selection)) return;
+    const units = arrangeUnits(scene, state.selection);
+    applyMoves(units, plan(units));
+  };
+
+  const alignSelection = (edge: AlignEdge) => arrange((units) => alignMoves(units, edge));
+  const distributeSelection = (axis: DistributeAxis) =>
+    arrange((units) => distributeMoves(units, axis));
+  const tidySelection = () => arrange((units) => tidyMoves(units));
+
   const groupSelection = () => {
     if (!state.canGroup || doc.readOnly || state.selectionLocked) return;
     let id: ShapeId | null = null;
@@ -1603,6 +1676,19 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
       toggleLock();
       return true;
     }
+    // Alt + a letter lines the selection up, as in Figma.
+    if (event.altKey && !mod && state.selection.length > 0) {
+      const edge = event.shiftKey ? undefined : ALIGN_KEYS[event.code];
+      if (edge) {
+        alignSelection(edge);
+        return true;
+      }
+      if (event.shiftKey && event.code === "KeyH") distributeSelection("horizontal");
+      else if (event.shiftKey && event.code === "KeyV") distributeSelection("vertical");
+      else if (event.shiftKey && event.code === "KeyT") tidySelection();
+      else return false;
+      return true;
+    }
     if (mod || event.altKey) return false;
 
     if (event.key === "Delete" || event.key === "Backspace") {
@@ -1718,6 +1804,9 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     setTextStyle,
     toggleTextStyle,
     reorderSelection,
+    alignSelection,
+    distributeSelection,
+    tidySelection,
     groupSelection,
     ungroupSelection,
     copySelection,
