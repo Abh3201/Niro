@@ -37,4 +37,5 @@ export {
 export type { RemotePeer } from "./presence";
 export { DARK_PALETTE, LIGHT_PALETTE, type Palette } from "./render";
 export type { TextStyle, TextStylePatch } from "./rich-text";
+export { TEMPLATES, type Template, type TemplateCategory } from "./templates";
 export { FONT_FAMILIES } from "./text";

@@ -47,7 +47,7 @@ import type { View } from "./follow";
 import { easeCamera, followCamera } from "./follow";
 import { StrokePaths, strokeOutline, traceOutline } from "./freehand";
 import { geoOf, geoPolygon } from "./geo";
-import type { Box, Point, Viewport } from "./geometry";
+import { type Box, type Point, unionBoxes, type Viewport } from "./geometry";
 import { drawGrid } from "./grid";
 import { ImageCache, type ImageLoader } from "./images";
 import { InputController } from "./input";
@@ -65,6 +65,7 @@ import { searchShapes } from "./search";
 import { HANDLE_SIZE, placeHandles } from "./selection";
 import { layerView, ShapesLayer } from "./shape-layer";
 import { shapeBounds, shapeCenter, shapeOutline } from "./shapes";
+import { staticDoc } from "./static-doc";
 import {
   duplicate,
   group,
@@ -299,6 +300,15 @@ export interface Engine {
   /** Adds a text shape holding `text`, under the pointer or in the middle of the screen, and selects it. */
   pasteText(text: string): void;
   /**
+   * Adds a template's shapes (from `TEMPLATES`) as one undo step: in the
+   * middle of the screen when there's room, else to the right of
+   * everything on the board, never over what's there. Selects them and
+   * glides the view to show them.
+   */
+  insertTemplate(shapes: readonly Shape[]): void;
+  /** A picture of a template's shapes, as an SVG document, drawn like an export. */
+  templatePreview(shapes: readonly Shape[]): string | null;
+  /**
    * Adds an image from a stored file, `size` pixels big at most (it's made
    * smaller to fit on screen), centered on `at` (a point in the container,
    * in CSS pixels) or on the middle of the screen, and selects it.
@@ -391,6 +401,10 @@ const DUPLICATE_OFFSET = 24;
 const NUDGE = { small: 1, large: 10 };
 /** How much of the screen a revealed shape fills at most, across or down. */
 const REVEAL_SHARE = 0.6;
+/** Space kept between a template and what's already on the board, in board units. */
+const TEMPLATE_GAP = 160;
+/** How much of the screen a new template fills at most, across or down. */
+const TEMPLATE_SHARE = 0.85;
 /** How far from a shape, in screen pixels, still counts as on it for `shapeAt`. */
 const SHAPE_AT_TOLERANCE = 4;
 /** A revealed shape is shown at least this big, so its text can be read, unless it is bigger than the screen allows. */
@@ -1378,6 +1392,62 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     setSelection(copies);
   };
 
+  /** A template's shapes with its text shapes as tall as their text is in this browser's fonts. */
+  const fitTemplate = (list: readonly Shape[]) =>
+    list.map((s) => (s.type === "text" ? { ...s, ...withHeight(s, layouts.fittedHeight(s)) } : s));
+
+  const templatePreview = (list: readonly Shape[]): string | null =>
+    exportSvg({
+      scene: new Scene(staticDoc(fitTemplate(list)), { extent: sceneExtent }),
+      ids: null,
+      palette: LIGHT_PALETTE,
+      // Shown on the board's own light grey.
+      background: "none",
+      textLayout,
+      stroke: () => undefined,
+    });
+
+  const insertTemplate = (list: readonly Shape[]) => {
+    if (doc.readOnly || list.length === 0) return;
+    interaction.cancel();
+    const shapes = fitTemplate(list);
+    const box = unionBoxes(shapes.filter((s) => s.type !== "group").map(shapeBounds));
+    if (!box) return;
+    const w = box.maxX - box.minX;
+    const h = box.maxY - box.minY;
+    let at = screenToWorld(state.camera, viewportCenter());
+    const room = {
+      minX: at.x - w / 2 - TEMPLATE_GAP,
+      minY: at.y - h / 2 - TEMPLATE_GAP,
+      maxX: at.x + w / 2 + TEMPLATE_GAP,
+      maxY: at.y + h / 2 + TEMPLATE_GAP,
+    };
+    if (scene.visible(room).length > 0) {
+      const all = unionBoxes(
+        scene
+          .ordered()
+          .filter((s) => s.type !== "group")
+          .map(shapeBounds),
+      );
+      if (all) at = { x: all.maxX + TEMPLATE_GAP + w / 2, y: all.minY + h / 2 };
+    }
+    let units: ShapeId[] = [];
+    command((tx) => {
+      units = pasteShapes(scene, tx, shapes, at);
+    });
+    if (state.tool !== "select") setTool("select");
+    setSelection(units);
+    const { width, height } = state.viewport;
+    if (!(width > 0 && height > 0)) return;
+    stopFollowing();
+    const fit = Math.min(
+      (width * TEMPLATE_SHARE) / Math.max(1, w),
+      (height * TEMPLATE_SHARE) / Math.max(1, h),
+    );
+    followTarget = centerOn(at, state.viewport, clampZoom(Math.min(1, fit)));
+    schedule();
+  };
+
   const pasteText = (raw: string) => {
     const text = raw.replace(/\r\n?/g, "\n").slice(0, MAX_TEXT_LENGTH);
     if (doc.readOnly || text.trim() === "") return;
@@ -1831,6 +1901,8 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     cutSelection,
     paste,
     pasteText,
+    insertTemplate,
+    templatePreview,
     insertImage,
     toggleReaction,
     editText,

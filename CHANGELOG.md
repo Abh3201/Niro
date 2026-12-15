@@ -30,6 +30,7 @@ The first release: a whiteboard you can run yourself and share by link.
 - Comments: press `C` (or use the comments button in the toolbar, which also lists them), click where it goes (on a shape, the pin follows it), and write. Others reply, resolve or delete the thread; a ring shows threads with something new. People with a view link can read them but not write.
 - More shapes for diagrams: the shapes button in the toolbar adds a rounded rectangle, diamond, triangle, parallelogram, trapezoid, hexagon, octagon, star, cylinder, document, speech bubble, cloud, block arrow and cross. Text sits inside each outline, and arrows end on its edge. Any rectangle or ellipse can be switched to another outline, and filled solid, light with an edge, or not at all, from the selection panel. Boards use schema 11.
 - Align and arrange: line the selected shapes up by their edges or centers, space them evenly across or down, or tidy them into a grid, from a menu in the selection panel or with Alt keys (as in Figma). Groups move as one, and attached arrows follow.
+- Templates: kanban, retrospective, brainstorm, flowchart, mind map, SWOT, priority matrix, weekly planner, customer journey, lean canvas, org chart, roadmap and meeting notes, from the templates button in the toolbar or the button on an empty board. A template goes in the middle of the screen when there's room, else beside what's on the board, as one undo step, and is all ordinary shapes to change.
 - Emoji reactions on any shape, shown under it for everyone.
 - Pan and zoom with a mouse, a trackpad or touch.
 - Export the selection or the whole board as PNG or SVG.
@@ -57,5 +58,4 @@ The first release: a whiteboard you can run yourself and share by link.
 
 - One realtime server per database; it doesn't scale out yet.
 - A single link can't be revoked; changing `NIRO_SECRET` revokes them all.
-- No templates yet.
 - Accounts can't remove one person's access to a board yet.
