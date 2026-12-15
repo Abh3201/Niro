@@ -3,6 +3,8 @@ import {
   COLORS,
   type ColorName,
   DASHES,
+  FILLS,
+  type Fill,
   FONTS,
   type FontName,
   type FontSize,
@@ -17,6 +19,7 @@ import {
   DARK_PALETTE,
   type Engine,
   FONT_FAMILIES,
+  GEO_NAMES,
   LIGHT_PALETTE,
   type Palette,
   type ReactionSummary,
@@ -28,12 +31,15 @@ import {
   BringForwardIcon,
   BringToFrontIcon,
   DuplicateIcon,
+  FillIcon,
+  GeoIcon,
   GroupIcon,
   HeadSampleIcon,
   LockIcon,
   RouteSampleIcon,
   SendBackwardIcon,
   SendToBackIcon,
+  ShapesIcon,
   StrokeSampleIcon,
   TextFormatIcon,
   TrashIcon,
@@ -41,6 +47,8 @@ import {
   UnlockIcon,
   VerticalAlignIcon,
 } from "./icons";
+import { MenuButton } from "./MenuButton";
+import { ShapePicker } from "./ShapePicker";
 import { useDarkTheme } from "./theme";
 import { useEngineState } from "./useEngineState";
 
@@ -109,6 +117,7 @@ export function SelectionPanel({ engine }: { engine: Engine }) {
   const locked = useEngineState(engine, (s) => s.selectionLocked, false);
   const line = useEngineState(engine, (s) => s.selectionLine, null);
   const text = useEngineState(engine, (s) => s.selectionText, null);
+  const outline = useEngineState(engine, (s) => s.selectionOutline, null);
   // Swatches show each color the way the board draws it in this theme.
   const palette = useDarkTheme() ? DARK_PALETTE : LIGHT_PALETTE;
   const hasText = text !== null && selection.length > 0 && !readOnly && !locked;
@@ -186,6 +195,45 @@ export function SelectionPanel({ engine }: { engine: Engine }) {
             />
           ))}
         </fieldset>
+        {outline && (
+          <>
+            <span className="divider" />
+            <MenuButton
+              label={`Shape: ${outline.geo ? GEO_NAMES[outline.geo] : "mixed"}`}
+              title="Change the shape"
+              icon={outline.geo ? <GeoIcon geo={outline.geo} /> : <ShapesIcon />}
+              testId="outline-menu"
+              side="below"
+            >
+              {(close) => (
+                <ShapePicker
+                  selected={outline.geo}
+                  testPrefix="outline"
+                  onPick={(geo) => {
+                    engine.setOutlineStyle({ geo });
+                    close();
+                  }}
+                />
+              )}
+            </MenuButton>
+            <fieldset className="swatches">
+              <legend className="visually-hidden">Fill</legend>
+              {FILLS.map((fill: Fill) => (
+                <button
+                  key={fill}
+                  type="button"
+                  aria-pressed={outline.fill === fill}
+                  aria-label={FILL_LABELS[fill]}
+                  title={FILL_LABELS[fill]}
+                  data-testid={`fill-${fill}`}
+                  onClick={() => engine.setOutlineStyle({ fill })}
+                >
+                  <FillIcon fill={fill} />
+                </button>
+              ))}
+            </fieldset>
+          </>
+        )}
         {text && (
           <>
             <span className="divider" />
@@ -370,6 +418,12 @@ export function SelectionPanel({ engine }: { engine: Engine }) {
     </>
   );
 }
+
+const FILL_LABELS: Record<Fill, string> = {
+  solid: "Fill: solid",
+  light: "Fill: light, with an edge",
+  none: "No fill, edge only",
+};
 
 const FONT_LABELS: Record<FontName, string> = {
   sans: "Sans",

@@ -17,8 +17,10 @@ import { readRuns, type TextRun } from "./text-runs";
  *    alignment and text color, per shape.
  * 10: formatting on parts of a shape's text (`textRuns`), and paragraph
  *    alignment, stored as Y.Text formatting attributes.
+ * 11: rectangles and ellipses can take other outlines (`geo`: diamond,
+ *    triangle, cylinder and so on) and fill styles (`fill`).
  */
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 /** Shape ids are generated on the client and never reused. */
 export type ShapeId = string & { readonly __brand: "ShapeId" };
@@ -102,6 +104,48 @@ export type TextColor = ColorName | "auto";
 export function isContainer(type: ShapeType): boolean {
   return type === "group" || type === "frame" || type === "sticky";
 }
+
+/**
+ * Outlines a rectangle or an ellipse can take. The shape's type gives its
+ * usual outline (a rectangle's is "rectangle", an ellipse's "ellipse"); any
+ * other is stored in `Shape.geo`. Kept on two types rather than one so
+ * boards from before outlines existed read the same.
+ */
+export const GEOS = [
+  "rectangle",
+  "rounded",
+  "ellipse",
+  "diamond",
+  "triangle",
+  "parallelogram",
+  "trapezoid",
+  "hexagon",
+  "octagon",
+  "star",
+  "cylinder",
+  "document",
+  "speech",
+  "cloud",
+  "block-arrow",
+  "cross",
+] as const;
+export type Geo = (typeof GEOS)[number];
+
+/** Rectangles and ellipses: the shapes with an outline (`geo`) and a fill style (`fill`). */
+export function hasGeo(type: ShapeType): boolean {
+  return type === "rectangle" || type === "ellipse";
+}
+
+/** The outline a shape of `type` has when none is stored. */
+export const defaultGeo = (type: ShapeType): Geo => (type === "ellipse" ? "ellipse" : "rectangle");
+
+/**
+ * How a rectangle or an ellipse is filled: in its color (`solid`, the
+ * default), in a light tint of it with an edge in the color (`light`), or
+ * not at all, only the edge (`none`).
+ */
+export const FILLS = ["solid", "light", "none"] as const;
+export type Fill = (typeof FILLS)[number];
 
 /** Lines and arrows: two end points rather than a box. */
 export function isLinear(type: ShapeType): boolean {
@@ -289,6 +333,13 @@ export interface Shape {
   /** Arrows only; present only when elbow. The path is worked out wherever the arrow is drawn, never stored. */
   readonly route?: LineRoute;
   /**
+   * Rectangles and ellipses only: the outline, present only when not the
+   * type's own (see `defaultGeo`), and how it's filled, present only when
+   * not solid.
+   */
+  readonly geo?: Geo;
+  readonly fill?: Fill;
+  /**
    * Text formatting, for the whole of a shape's text (`takesTextStyle`
    * shapes only). Each is present only when not the default: sans, auto
    * size, not bold and so on, the type's usual alignment, middle, auto color.
@@ -378,6 +429,9 @@ export function readShape(id: string, raw: Readonly<Record<string, unknown>>): S
   const thickness = isLine ? oneOf(THICKNESSES, raw.thickness) : undefined;
   const head = isLine ? oneOf(HEADS, raw.head) : undefined;
   const route = isArrow ? oneOf(ROUTES, raw.route) : undefined;
+  const outlined = hasGeo(shapeType);
+  const geo = outlined ? oneOf(GEOS, raw.geo) : undefined;
+  const fill = outlined ? oneOf(FILLS, raw.fill) : undefined;
   const styled = takesTextStyle(shapeType);
   const boxed = hasTextColor(shapeType);
   const font = styled ? oneOf(FONTS, raw.font) : undefined;
@@ -419,6 +473,8 @@ export function readShape(id: string, raw: Readonly<Record<string, unknown>>): S
     ...(thickness && thickness !== "medium" && { thickness }),
     ...(head && head !== defaultHead(shapeType) && { head }),
     ...(route && route !== "straight" && { route }),
+    ...(geo && geo !== defaultGeo(shapeType) && { geo }),
+    ...(fill && fill !== "solid" && { fill }),
     ...(font && font !== "sans" && { font }),
     ...(fontSize !== undefined && { fontSize }),
     ...(flag(raw.bold) && { bold: true }),

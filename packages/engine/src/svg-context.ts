@@ -45,6 +45,10 @@ export class SvgPath {
     this.d += `Q${n(cx)} ${n(cy)} ${n(x)} ${n(y)}`;
   }
 
+  bezierCurveTo(c1x: number, c1y: number, c2x: number, c2y: number, x: number, y: number): void {
+    this.d += `C${n(c1x)} ${n(c1y)} ${n(c2x)} ${n(c2y)} ${n(x)} ${n(y)}`;
+  }
+
   rect(x: number, y: number, w: number, h: number): void {
     this.d += `M${n(x)} ${n(y)}h${n(w)}v${n(h)}h${n(-w)}Z`;
   }
@@ -185,6 +189,10 @@ export class SvgContext {
 
   quadraticCurveTo(cx: number, cy: number, x: number, y: number): void {
     this.path.quadraticCurveTo(cx, cy, x, y);
+  }
+
+  bezierCurveTo(c1x: number, c1y: number, c2x: number, c2y: number, x: number, y: number): void {
+    this.path.bezierCurveTo(c1x, c1y, c2x, c2y, x, y);
   }
 
   rect(x: number, y: number, w: number, h: number): void {

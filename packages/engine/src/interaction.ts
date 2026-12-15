@@ -1,6 +1,8 @@
 import {
   DEFAULT_COLOR,
   type DocStore,
+  type Fill,
+  type Geo,
   holdsText,
   isLinear,
   type LineRoute,
@@ -15,6 +17,7 @@ import {
 import { asDrawn, canAttachTo, detachUnless } from "./arrows";
 import type { Camera } from "./camera";
 import { type PenPoint, strokeShape } from "./freehand";
+import { GEO_DEFAULT_SIZE } from "./geo";
 import {
   type Box,
   boxContainsBox,
@@ -126,6 +129,8 @@ export interface EditorHost {
   laser?(p: Point | null): void;
   /** How arrows drawn from now on are routed. */
   arrowRoute?(): LineRoute;
+  /** The outline the rectangle tool draws, and how new rectangles and ellipses are filled. */
+  newOutline?(): { geo: Geo; fill: Fill };
 }
 
 /** Hit tolerance around shapes and lines, in CSS pixels. */
@@ -757,7 +762,8 @@ export class Interaction {
     if (id === null) {
       // A click without a drag drops a default-size shape centered on the pointer.
       id = newShapeId();
-      const shape = this.newShape(id, g.type, defaultGeometry(g.type, p.world));
+      const geo = g.type === "rectangle" ? this.host.newOutline?.().geo : undefined;
+      const shape = this.newShape(id, g.type, defaultGeometry(g.type, p.world, geo));
       host.scheduleWrite(() => host.transact((tx) => tx.add(shape)));
     }
     host.flushWrite();
@@ -837,6 +843,7 @@ export class Interaction {
       from: null,
       to: null,
       ...(type === "arrow" && this.host.arrowRoute?.() === "elbow" && { route: "elbow" as const }),
+      ...((type === "rectangle" || type === "ellipse") && this.outlineOf(type)),
       ...(takesTextStyle(type) && { font: NEW_TEXT_FONT }),
       ...geometry,
     };
@@ -845,6 +852,16 @@ export class Interaction {
       ...(type === "freehand"
         ? placeOnNote(this.host.scene, shape, note)
         : placeNew(this.host.scene, shape)),
+    };
+  }
+
+  /** The outline and fill a new rectangle or ellipse gets: only what isn't the default. */
+  private outlineOf(type: "rectangle" | "ellipse"): { geo?: Geo; fill?: Fill } {
+    const chosen = this.host.newOutline?.();
+    if (!chosen) return {};
+    return {
+      ...(type === "rectangle" && chosen.geo !== "rectangle" && { geo: chosen.geo }),
+      ...(chosen.fill !== "solid" && { fill: chosen.fill }),
     };
   }
 
@@ -946,10 +963,10 @@ function textAt(at: Point): ShapePatch {
 
 const penPoint = (p: ToolPointer): PenPoint => ({ ...p.world, pressure: p.pressure });
 
-function defaultGeometry(type: ShapeTool, center: Point): ShapePatch {
+function defaultGeometry(type: ShapeTool, center: Point, geo?: Geo): ShapePatch {
   if (type === "line" || type === "arrow") {
     return { x: center.x - DEFAULT_LINE_LENGTH / 2, y: center.y, w: DEFAULT_LINE_LENGTH, h: 0 };
   }
-  const { w, h } = DEFAULT_SIZE[type];
+  const { w, h } = geo ? GEO_DEFAULT_SIZE[geo] : DEFAULT_SIZE[type];
   return { x: center.x - w / 2, y: center.y - h / 2, w, h };
 }

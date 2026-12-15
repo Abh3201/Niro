@@ -2,7 +2,10 @@ import {
   type ColorName,
   DEFAULT_COLOR,
   type DocStore,
+  type Fill,
   formatRuns,
+  type Geo,
+  hasGeo,
   holdsText,
   isLinear,
   type LineDash,
@@ -33,6 +36,7 @@ import { exportPng, exportSvg } from "./export";
 import type { View } from "./follow";
 import { easeCamera, followCamera } from "./follow";
 import { StrokePaths, strokeOutline, traceOutline } from "./freehand";
+import { geoOf, geoPolygon } from "./geo";
 import type { Box, Point, Viewport } from "./geometry";
 import { drawGrid } from "./grid";
 import { ImageCache, type ImageLoader } from "./images";
@@ -58,6 +62,7 @@ import {
   type LineStyle,
   movers,
   noteAt,
+  type OutlineStyle,
   outermost,
   placeOnNote,
   remove,
@@ -65,6 +70,7 @@ import {
   reparentOnMove,
   sharedColor,
   sharedLineStyle,
+  sharedOutlineStyle,
   sharedTextStyle,
   styleTargets,
   textStylePatch,
@@ -105,6 +111,13 @@ export interface EngineState {
    * differs), or null unless every selected shape is a line or an arrow.
    */
   readonly selectionLine: LineStyle | null;
+  /**
+   * The outline and fill the selection shares, per property (null where it
+   * differs), or null unless every selected shape is a rectangle or an ellipse.
+   */
+  readonly selectionOutline: OutlineStyle | null;
+  /** The outline the rectangle tool draws: a rectangle, a diamond, a cylinder and so on. */
+  readonly shapeGeo: Geo;
   /**
    * The text formatting the selection shares, per property (null where it
    * differs), or null unless every selected shape's text can be formatted.
@@ -223,6 +236,17 @@ export interface Engine {
     head?: LineHead;
     route?: LineRoute;
   }): void;
+  /**
+   * Picks the shape tool, drawing `geo`: the ellipse tool for an ellipse,
+   * otherwise the rectangle tool with that outline. New shapes keep it
+   * until another is picked.
+   */
+  setShapeGeo(geo: Geo): void;
+  /**
+   * Changes the outline or fill of the selected rectangles and ellipses.
+   * Other shapes are left alone. New shapes take the fill chosen last.
+   */
+  setOutlineStyle(style: { geo?: Geo; fill?: Fill }): void;
   /**
    * Formats the text of the selected shapes, all of each one's text: font,
    * size, bold and so on. Shapes whose text can't be formatted are left alone.
@@ -425,6 +449,8 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     selectionColor: null,
     selectionLocked: false,
     selectionLine: null,
+    selectionOutline: null,
+    shapeGeo: "rectangle",
     selectionText: null,
     canGroup: false,
     canUngroup: false,
@@ -451,6 +477,8 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
   let peers: readonly RemotePeer[] = [];
   /** How new arrows are routed: the last choice made, for this session. */
   let arrowRoute: LineRoute = "straight";
+  /** How new rectangles and ellipses are filled: the last choice made, for this session. */
+  let shapeFill: Fill = "solid";
   /** The minimap's view of the board; null once something changed. */
   let overviewCache: Overview | null = null;
   /** Search results outlined on the board. */
@@ -551,6 +579,7 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     selectionColor: sharedColor(scene, ids),
     selectionLocked: hasLocked(scene, ids),
     selectionLine: sharedLineStyle(scene, ids),
+    selectionOutline: sharedOutlineStyle(scene, ids),
     // While typing, the formatting where the caret is.
     selectionText: editingStyle() ?? sharedTextStyle(scene, ids),
     canGroup: outermost(scene, ids).length >= 2,
@@ -693,6 +722,7 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     fittedHeight: (shape) => layouts.fittedHeight(shape),
     laser,
     arrowRoute: () => arrowRoute,
+    newOutline: () => ({ geo: state.shapeGeo, fill: shapeFill }),
   };
   const interaction = new Interaction(host);
 
@@ -786,7 +816,20 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
       ctx.stroke();
     };
     const outlineShape = (shape: Shape) => {
-      if (shape.type !== "ellipse") {
+      const geo = geoOf(shape);
+      if (geo !== "rectangle" && geo !== "ellipse" && hasGeo(shape.type)) {
+        // The outline itself, turned with the shape.
+        const c = shapeCenter(shape);
+        const cos = Math.cos(shape.rotation);
+        const sin = Math.sin(shape.rotation);
+        const points = geoPolygon(geo, shape.w, shape.h).map((p) => ({
+          x: c.x + p.x * cos - p.y * sin,
+          y: c.y + p.x * sin + p.y * cos,
+        }));
+        outline(points, true);
+        return;
+      }
+      if (geo !== "ellipse") {
         outline(shapeOutline(shape), !isLinear(shape.type));
         return;
       }
@@ -1130,6 +1173,27 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     });
     // The next arrow drawn is routed the way this one was.
     if (route) arrowRoute = route;
+  };
+
+  const setShapeGeo = (geo: Geo) => {
+    if (geo === "ellipse") {
+      setTool("ellipse");
+      return;
+    }
+    if (geo !== state.shapeGeo) setState({ ...state, shapeGeo: geo });
+    setTool("rectangle");
+  };
+
+  const setOutlineStyle = (style: { geo?: Geo; fill?: Fill }) => {
+    if (style.fill) shapeFill = style.fill;
+    if (hasLocked(scene, state.selection)) return;
+    const ids = styleTargets(scene, state.selection).filter((id) =>
+      hasGeo(scene.get(id)?.type ?? "line"),
+    );
+    if (ids.length === 0) return;
+    command((tx) => {
+      for (const id of ids) tx.update(id, style);
+    });
   };
 
   /**
@@ -1574,7 +1638,9 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     }
     const tool = TOOL_KEYS[key];
     if (tool && !event.shiftKey && !event.repeat) {
-      setTool(tool);
+      // R is for rectangles, whatever outline the shape tool last drew.
+      if (tool === "rectangle") setShapeGeo("rectangle");
+      else setTool(tool);
       return true;
     }
     return false;
@@ -1647,6 +1713,8 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     setSelectionColor,
     toggleLock,
     setLineStyle,
+    setShapeGeo,
+    setOutlineStyle,
     setTextStyle,
     toggleTextStyle,
     reorderSelection,
