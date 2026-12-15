@@ -11,6 +11,7 @@ The first release: a whiteboard you can run yourself and share by link.
 - Sticky notes, rectangles, ellipses, lines, arrows, pen strokes and text. Select, move, resize, rotate, recolor, reorder, duplicate and delete, with undo and redo.
 - Text in every box shape, edited in place; text in shapes shrinks to fit.
 - Arrows stay attached to the shapes they connect.
+- Quick connect: a `+` beside each side of the selected note or shape adds a copy of it there (same size and style, no text), joined by an arrow, ready to write in; Ctrl/⌘ + an arrow key does the same, and more on the same side line up beside the first. Dragging a `+` draws an arrow from the shape.
 - A pen that follows pressure, and ignores the palm resting on a tablet.
 - Groups, and frames that hold and clip their contents.
 - Images: add one with the toolbar button, by pasting, or by dropping a file on the board. Files are kept by the realtime server, not in the board.

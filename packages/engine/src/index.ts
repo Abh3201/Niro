@@ -35,6 +35,7 @@ export {
   worldToOverview,
 } from "./overview";
 export type { RemotePeer } from "./presence";
+export type { Side } from "./quick-connect";
 export { DARK_PALETTE, LIGHT_PALETTE, type Palette } from "./render";
 export type { TextStyle, TextStylePatch } from "./rich-text";
 export { TEMPLATES, type Template, type TemplateCategory } from "./templates";
