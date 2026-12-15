@@ -1,3 +1,5 @@
+import type { Fill, Geo } from "@niro/doc";
+import { geoPath, svgPathData } from "@niro/engine";
 import type { ReactNode } from "react";
 
 /** 20px line icons. Decorative: the buttons that use them carry the accessible name. */
@@ -284,3 +286,48 @@ export const VerticalAlignIcon = ({ valign }: { valign: "top" | "middle" | "bott
     </Icon>
   );
 };
+
+/** Shape sizes in the 20px icon box: square outlines in a square, the rest a little wider than tall. */
+const SQUARE_GEOS: ReadonlySet<Geo> = new Set(["octagon", "star", "cross", "ellipse"]);
+
+/** An outline (`Shape.geo`), drawn from the engine's own path for it. */
+export const GeoIcon = ({ geo, filled = false }: { geo: Geo; filled?: boolean }) => {
+  const square = SQUARE_GEOS.has(geo);
+  const path = geoPath(geo, square ? 15 : 17, square ? 15 : geo === "cylinder" ? 16 : 12);
+  return (
+    <Icon>
+      <g transform="translate(10 10)">
+        <path
+          d={svgPathData([...path.outline, ...path.details])}
+          fill={filled ? "currentColor" : "none"}
+          fillOpacity={filled ? 0.25 : undefined}
+        />
+      </g>
+    </Icon>
+  );
+};
+
+/** Several shapes together: the button that opens the shape picker. */
+export const ShapesIcon = () => (
+  <Icon>
+    <path d="M6 3l3.5 6h-7z" />
+    <circle cx="14" cy="6" r="3" />
+    <rect x="3" y="11.5" width="6" height="5" rx="0.5" />
+    <path d="M14 11l3 3-3 3-3-3z" />
+  </Icon>
+);
+
+/** How a shape is filled: solid, a light tint with an edge, or edge only. */
+export const FillIcon = ({ fill }: { fill: Fill }) => (
+  <Icon>
+    <rect
+      x="4"
+      y="4"
+      width="12"
+      height="12"
+      rx="2"
+      fill={fill === "none" ? "none" : "currentColor"}
+      fillOpacity={fill === "light" ? 0.25 : 1}
+    />
+  </Icon>
+);

@@ -12,6 +12,7 @@ import {
   type TextRun,
   takesTextStyle,
 } from "@niro/doc";
+import { geoOf, textArea } from "./geo";
 import type { Palette } from "./render";
 
 /**
@@ -483,11 +484,15 @@ export function layoutText(
   if (shape.type === "text")
     return result(setSize(shape) ?? TEXT_FONT_SIZE, 1, w, -w / 2, () => -h / 2);
 
-  // An ellipse's text goes in the largest rectangle of the same proportions inside it.
-  const inset = shape.type === "ellipse" ? Math.SQRT1_2 : 1;
-  const padding = Math.min(w, h) * 0.08;
-  const boxW = Math.max(1, w * inset - 2 * padding);
-  const boxH = Math.max(1, h * inset - 2 * padding);
+  // Text goes in a box inside the outline: the largest rectangle of the
+  // same proportions inside an ellipse or a diamond, above a cylinder's
+  // base, and so on.
+  const area = textArea(geoOf(shape), w, h);
+  const boxW = area.w;
+  const boxH = area.h;
+  // Where the box's center is, from the shape's.
+  const midX = area.x + area.w / 2;
+  const midY = area.y + area.h / 2;
   // A size that's been set is the largest the text gets: it still shrinks to fit.
   const largest = setSize(shape) ?? Math.min(64, Math.max(12, Math.min(w, h) * 0.12));
   const defaults = defaultsOf(shape, largest);
@@ -505,12 +510,12 @@ export function layoutText(
     }
     scale = lo;
   }
-  return result(largest, scale, boxW, -boxW / 2, (height) =>
+  return result(largest, scale, boxW, midX - boxW / 2, (height) =>
     shape.valign === "top"
-      ? -boxH / 2
+      ? midY - boxH / 2
       : shape.valign === "bottom"
-        ? boxH / 2 - height
-        : -height / 2,
+        ? midY + boxH / 2 - height
+        : midY - height / 2,
   );
 }
 
@@ -598,6 +603,10 @@ export function inkColor(shape: Shape, palette: Palette, color: ColorName | null
   if (shape.type === "sticky") return STICKY_INK;
   if (shape.type === "frame") return palette.frame.label;
   if (shape.type === "text") return palette.solid[shape.color];
+  // On a light tint (light in both themes, like a note's paper), dark; on
+  // the bare board, the theme's own ink.
+  if (shape.fill === "light") return STICKY_INK;
+  if (shape.fill === "none") return palette.solid.black;
   const fill = palette.solid[shape.color];
   return contrast(fill, STICKY_INK) >= contrast(fill, LIGHT_INK) ? STICKY_INK : LIGHT_INK;
 }
@@ -705,7 +714,7 @@ export class TextLayouts {
   ) {}
 
   get(shape: Shape): TextLayout {
-    const key = `${shape.type}|${shape.w}|${shape.h}|${cssFont(shape)}|${shape.underline}|${shape.strike}|${shape.fontSize}|${shape.align}|${shape.valign}|${shape.text}|${shape.textRuns ? JSON.stringify(shape.textRuns) : ""}`;
+    const key = `${shape.type}|${shape.geo}|${shape.w}|${shape.h}|${cssFont(shape)}|${shape.underline}|${shape.strike}|${shape.fontSize}|${shape.align}|${shape.valign}|${shape.text}|${shape.textRuns ? JSON.stringify(shape.textRuns) : ""}`;
     const cached = this.cache.get(shape.id);
     if (cached?.key === key) return cached.layout;
     const layout = layoutText(shape, this.measure, this.baselineOf);

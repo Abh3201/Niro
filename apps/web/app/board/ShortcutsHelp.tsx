@@ -11,7 +11,7 @@ const SECTIONS: ReadonlyArray<{ title: string; rows: ReadonlyArray<[string, stri
       ["N", "Sticky note"],
       ["T", "Text"],
       ["R", "Rectangle"],
-      ["O", "Ellipse"],
+      ["O", "Ellipse (more shapes: the button under it)"],
       ["L", "Line"],
       ["A", "Arrow"],
       ["P", "Pen"],
