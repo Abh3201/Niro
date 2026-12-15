@@ -140,6 +140,35 @@ body {
   bottom: calc(100% + 12px);
 }
 
+.menu-popover--below {
+  left: -4px;
+  top: calc(100% + 12px);
+}
+
+/* The outlines a shape can take, four to a row. */
+.shape-picker {
+  display: grid;
+  grid-template-columns: repeat(4, 36px);
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+
+.panel .shape-picker button {
+  justify-content: center;
+  padding: 0;
+}
+
+.menu-popover:has(> .shape-picker) {
+  min-width: 0;
+}
+
+.arrange-picker {
+  grid-template-columns: repeat(3, 36px);
+}
+
 .panel .menu-popover button {
   display: flex;
   justify-content: space-between;
@@ -181,6 +210,11 @@ body {
 .line-panel,
 .text-panel {
   top: 64px;
+}
+
+/* A menu opened from the selection bar goes over the bars under it. */
+.selection-panel:has(.menu-popover) {
+  z-index: 6;
 }
 
 .text-panel select {

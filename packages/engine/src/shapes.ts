@@ -1,6 +1,7 @@
-import { isLinear, type Shape } from "@niro/doc";
+import { hasGeo, isLinear, type Shape } from "@niro/doc";
 import { linePoints } from "./elbow";
 import { hitStroke } from "./freehand";
+import { distanceToPolygon, geoOf, geoPolygon, insidePolygon } from "./geo";
 import {
   type Box,
   boxFromPoints,
@@ -78,8 +79,15 @@ export function hitShape(shape: Shape, p: Point, tolerance: number): boolean {
   const local = toShapeFrame(shape, p);
   const rx = shape.w / 2 + tolerance;
   const ry = shape.h / 2 + tolerance;
-  if (shape.type === "ellipse") return (local.x / rx) ** 2 + (local.y / ry) ** 2 <= 1;
+  const geo = geoOf(shape);
+  if (geo === "ellipse") return (local.x / rx) ** 2 + (local.y / ry) ** 2 <= 1;
   const inBox = Math.abs(local.x) <= rx && Math.abs(local.y) <= ry;
+  // Other outlines: inside, or within the tolerance of an edge.
+  if (geo !== "rectangle" && hasGeo(shape.type)) {
+    if (!inBox) return false;
+    const polygon = geoPolygon(geo, shape.w, shape.h);
+    return insidePolygon(polygon, local) || distanceToPolygon(polygon, local) <= tolerance;
+  }
   // A frame is picked by its name or its edge: inside, a press is on the board
   // (or on what's in the frame), so a marquee can start there.
   if (shape.type === "frame") {

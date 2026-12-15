@@ -2,7 +2,10 @@ import {
   type ColorName,
   DEFAULT_COLOR,
   type DocStore,
+  type Fill,
   formatRuns,
+  type Geo,
+  hasGeo,
   holdsText,
   isLinear,
   type LineDash,
@@ -16,6 +19,16 @@ import {
   type ShapeId,
 } from "@niro/doc";
 import { describeShape, nextInReadingOrder, ShapeList } from "./a11y";
+import {
+  type AlignEdge,
+  alignMoves,
+  arrangeUnits,
+  type DistributeAxis,
+  distributeMoves,
+  type Move,
+  tidyMoves,
+  type Unit,
+} from "./align";
 import { asDrawn, detachUnless } from "./arrows";
 import { transact } from "./board-tx";
 import {
@@ -33,6 +46,7 @@ import { exportPng, exportSvg } from "./export";
 import type { View } from "./follow";
 import { easeCamera, followCamera } from "./follow";
 import { StrokePaths, strokeOutline, traceOutline } from "./freehand";
+import { geoOf, geoPolygon } from "./geo";
 import type { Box, Point, Viewport } from "./geometry";
 import { drawGrid } from "./grid";
 import { ImageCache, type ImageLoader } from "./images";
@@ -59,6 +73,7 @@ import {
   type LineStyle,
   movers,
   noteAt,
+  type OutlineStyle,
   outermost,
   placeOnNote,
   remove,
@@ -66,6 +81,7 @@ import {
   reparentOnMove,
   sharedColor,
   sharedLineStyle,
+  sharedOutlineStyle,
   sharedTextStyle,
   styleTargets,
   textStylePatch,
@@ -107,12 +123,25 @@ export interface EngineState {
    */
   readonly selectionLine: LineStyle | null;
   /**
+   * The outline and fill the selection shares, per property (null where it
+   * differs), or null unless every selected shape is a rectangle or an ellipse.
+   */
+  readonly selectionOutline: OutlineStyle | null;
+  /** The outline the rectangle tool draws: a rectangle, a diamond, a cylinder and so on. */
+  readonly shapeGeo: Geo;
+  /**
    * The text formatting the selection shares, per property (null where it
    * differs), or null unless every selected shape's text can be formatted.
    */
   readonly selectionText: TextStyle | null;
   /** Two or more shapes are selected, so they can be grouped. */
   readonly canGroup: boolean;
+  /**
+   * How many selected shapes aligning would move (a group counts once;
+   * locked shapes and attached arrows don't): two to align or tidy, three
+   * to space evenly.
+   */
+  readonly arrangeable: number;
   /** A group is selected, so it can be taken apart. */
   readonly canUngroup: boolean;
   readonly shapeCount: number;
@@ -225,6 +254,17 @@ export interface Engine {
     route?: LineRoute;
   }): void;
   /**
+   * Picks the shape tool, drawing `geo`: the ellipse tool for an ellipse,
+   * otherwise the rectangle tool with that outline. New shapes keep it
+   * until another is picked.
+   */
+  setShapeGeo(geo: Geo): void;
+  /**
+   * Changes the outline or fill of the selected rectangles and ellipses.
+   * Other shapes are left alone. New shapes take the fill chosen last.
+   */
+  setOutlineStyle(style: { geo?: Geo; fill?: Fill }): void;
+  /**
    * Formats the text of the selected shapes, all of each one's text: font,
    * size, bold and so on. Shapes whose text can't be formatted are left alone.
    */
@@ -232,6 +272,12 @@ export interface Engine {
   /** Turns bold, italic, underline or strikethrough on for the selection, or off when all of it has it. */
   toggleTextStyle(style: "bold" | "italic" | "underline" | "strike"): void;
   reorderSelection(direction: ReorderDirection): void;
+  /** Lines the selected shapes' edges or centers up with the outermost ones'. */
+  alignSelection(edge: AlignEdge): void;
+  /** Spaces the selected shapes evenly across or down, the outermost two staying put. */
+  distributeSelection(axis: DistributeAxis): void;
+  /** Tidies the selected shapes into a grid, in reading order. */
+  tidySelection(): void;
   /** Puts the selected shapes in a group, and selects it. */
   groupSelection(): void;
   /** Takes the selected groups apart, and selects what was in them. */
@@ -359,6 +405,16 @@ const NOTE_IMAGE_SHARE = 0.9;
 /** The tools that work on a board that can't be edited. */
 const VIEW_TOOLS: ReadonlySet<ToolName> = new Set(["select", "hand", "laser"]);
 
+/** Alt + these line the selection up (by key position, which Alt doesn't change on a Mac). */
+const ALIGN_KEYS: Readonly<Record<string, AlignEdge>> = {
+  KeyA: "left",
+  KeyD: "right",
+  KeyW: "top",
+  KeyS: "bottom",
+  KeyH: "center",
+  KeyV: "middle",
+};
+
 const TOOL_KEYS: Readonly<Record<string, ToolName>> = {
   v: "select",
   h: "hand",
@@ -426,8 +482,11 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     selectionColor: null,
     selectionLocked: false,
     selectionLine: null,
+    selectionOutline: null,
+    shapeGeo: "rectangle",
     selectionText: null,
     canGroup: false,
+    arrangeable: 0,
     canUngroup: false,
     shapeCount: scene.size,
     canUndo: doc.canUndo(),
@@ -452,6 +511,8 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
   let peers: readonly RemotePeer[] = [];
   /** How new arrows are routed: the last choice made, for this session. */
   let arrowRoute: LineRoute = "straight";
+  /** How new rectangles and ellipses are filled: the last choice made, for this session. */
+  let shapeFill: Fill = "solid";
   /** The minimap's view of the board; null once something changed. */
   let overviewCache: Overview | null = null;
   /** Search results outlined on the board. */
@@ -559,9 +620,11 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     selectionColor: sharedColor(scene, ids),
     selectionLocked: hasLocked(scene, ids),
     selectionLine: sharedLineStyle(scene, ids),
+    selectionOutline: sharedOutlineStyle(scene, ids),
     // While typing, the formatting where the caret is.
     selectionText: editingStyle() ?? sharedTextStyle(scene, ids),
     canGroup: outermost(scene, ids).length >= 2,
+    arrangeable: hasLocked(scene, ids) ? 0 : arrangeUnits(scene, ids).length,
     canUngroup: ids.some((id) => scene.get(id)?.type === "group"),
     selectionLabel: ids.length === 1 ? describeShape(scene, ids[0] as ShapeId) : "",
     selectionReactions: summarizeReactions(ids),
@@ -704,6 +767,7 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     fittedHeight: (shape) => layouts.fittedHeight(shape),
     laser,
     arrowRoute: () => arrowRoute,
+    newOutline: () => ({ geo: state.shapeGeo, fill: shapeFill }),
   };
   const interaction = new Interaction(host);
 
@@ -804,7 +868,20 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
       ctx.stroke();
     };
     const outlineShape = (shape: Shape) => {
-      if (shape.type !== "ellipse") {
+      const geo = geoOf(shape);
+      if (geo !== "rectangle" && geo !== "ellipse" && hasGeo(shape.type)) {
+        // The outline itself, turned with the shape.
+        const c = shapeCenter(shape);
+        const cos = Math.cos(shape.rotation);
+        const sin = Math.sin(shape.rotation);
+        const points = geoPolygon(geo, shape.w, shape.h).map((p) => ({
+          x: c.x + p.x * cos - p.y * sin,
+          y: c.y + p.x * sin + p.y * cos,
+        }));
+        outline(points, true);
+        return;
+      }
+      if (geo !== "ellipse") {
         outline(shapeOutline(shape), !isLinear(shape.type));
         return;
       }
@@ -1150,6 +1227,27 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     if (route) arrowRoute = route;
   };
 
+  const setShapeGeo = (geo: Geo) => {
+    if (geo === "ellipse") {
+      setTool("ellipse");
+      return;
+    }
+    if (geo !== state.shapeGeo) setState({ ...state, shapeGeo: geo });
+    setTool("rectangle");
+  };
+
+  const setOutlineStyle = (style: { geo?: Geo; fill?: Fill }) => {
+    if (style.fill) shapeFill = style.fill;
+    if (hasLocked(scene, state.selection)) return;
+    const ids = styleTargets(scene, state.selection).filter((id) =>
+      hasGeo(scene.get(id)?.type ?? "line"),
+    );
+    if (ids.length === 0) return;
+    command((tx) => {
+      for (const id of ids) tx.update(id, style);
+    });
+  };
+
   /**
    * Formats text: while typing, what's selected in it (see `TextEditor.format`);
    * otherwise all the text of every selected shape, parts formatted on their
@@ -1199,6 +1297,45 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
       for (const [id, index] of keys) tx.update(id, { index });
     });
   };
+
+  /** Moves each of `units` as `moves` says, in one undo step: what's in it goes along, and it joins or leaves frames as it lands. */
+  const applyMoves = (units: readonly Unit[], moves: ReadonlyMap<ShapeId, Move>) => {
+    if (moves.size === 0) return;
+    const moving = new Set(
+      withDescendants(
+        scene,
+        units.map((u) => u.shape.id),
+      ),
+    );
+    command((tx) => {
+      for (const unit of units) {
+        const move = moves.get(unit.shape.id);
+        if (!move) continue;
+        for (const id of movers(scene, [unit.shape.id])) {
+          const shape = scene.get(id);
+          if (!shape) continue;
+          tx.update(id, {
+            ...asDrawn(shape),
+            ...translate(shape, move.dx, move.dy),
+            ...detachUnless(shape, (target) => moving.has(target)),
+          });
+        }
+        for (const [id, patch] of reparentOnMove(scene, [unit.shape], moving, move.dx, move.dy))
+          tx.update(id, patch);
+      }
+    });
+  };
+
+  const arrange = (plan: (units: readonly Unit[]) => Map<ShapeId, Move>) => {
+    if (doc.readOnly || hasLocked(scene, state.selection)) return;
+    const units = arrangeUnits(scene, state.selection);
+    applyMoves(units, plan(units));
+  };
+
+  const alignSelection = (edge: AlignEdge) => arrange((units) => alignMoves(units, edge));
+  const distributeSelection = (axis: DistributeAxis) =>
+    arrange((units) => distributeMoves(units, axis));
+  const tidySelection = () => arrange((units) => tidyMoves(units));
 
   const groupSelection = () => {
     if (!state.canGroup || doc.readOnly || state.selectionLocked) return;
@@ -1557,6 +1694,19 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
       toggleLock();
       return true;
     }
+    // Alt + a letter lines the selection up, as in Figma.
+    if (event.altKey && !mod && state.selection.length > 0) {
+      const edge = event.shiftKey ? undefined : ALIGN_KEYS[event.code];
+      if (edge) {
+        alignSelection(edge);
+        return true;
+      }
+      if (event.shiftKey && event.code === "KeyH") distributeSelection("horizontal");
+      else if (event.shiftKey && event.code === "KeyV") distributeSelection("vertical");
+      else if (event.shiftKey && event.code === "KeyT") tidySelection();
+      else return false;
+      return true;
+    }
     if (mod || event.altKey) return false;
 
     if (event.key === "Delete" || event.key === "Backspace") {
@@ -1592,7 +1742,9 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     }
     const tool = TOOL_KEYS[key];
     if (tool && !event.shiftKey && !event.repeat) {
-      setTool(tool);
+      // R is for rectangles, whatever outline the shape tool last drew.
+      if (tool === "rectangle") setShapeGeo("rectangle");
+      else setTool(tool);
       return true;
     }
     return false;
@@ -1665,9 +1817,14 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     setSelectionColor,
     toggleLock,
     setLineStyle,
+    setShapeGeo,
+    setOutlineStyle,
     setTextStyle,
     toggleTextStyle,
     reorderSelection,
+    alignSelection,
+    distributeSelection,
+    tidySelection,
     groupSelection,
     ungroupSelection,
     copySelection,

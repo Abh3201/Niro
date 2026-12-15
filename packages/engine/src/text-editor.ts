@@ -830,7 +830,8 @@ export class TextEditor {
             ? layout.y * zoom
             : shape.valign === "bottom"
               ? (layout.y + layout.height) * zoom - height
-              : -height / 2;
+              : // Centered where the text is: the shape's middle, or lower in a triangle and so on.
+                (layout.y + layout.height / 2) * zoom - height / 2;
     const left = layout.x * zoom;
     const cos = Math.cos(shape.rotation);
     const sin = Math.sin(shape.rotation);

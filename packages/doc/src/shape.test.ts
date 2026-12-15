@@ -18,6 +18,27 @@ const valid = {
 };
 
 describe("readShape", () => {
+  it("reads outlines and fills on rectangles and ellipses, leaving out each type's own", () => {
+    expect(readShape("s1", { ...valid, geo: "diamond", fill: "light" })).toMatchObject({
+      geo: "diamond",
+      fill: "light",
+    });
+    const plain = readShape("s1", { ...valid, geo: "rectangle", fill: "solid" });
+    expect(plain).not.toHaveProperty("geo");
+    expect(plain).not.toHaveProperty("fill");
+    const ellipse = readShape("s1", { ...valid, type: "ellipse", geo: "ellipse", fill: "none" });
+    expect(ellipse).not.toHaveProperty("geo");
+    expect(ellipse).toMatchObject({ fill: "none" });
+    expect(readShape("s1", { ...valid, type: "ellipse", geo: "rectangle" })).toMatchObject({
+      geo: "rectangle",
+    });
+    // Nonsense, or on a shape that has no outline to change, is ignored.
+    expect(readShape("s1", { ...valid, geo: "blob", fill: 3 })).toEqual({ id: "s1", ...valid });
+    const note = readShape("s1", { ...valid, type: "sticky", geo: "star", fill: "none" });
+    expect(note).not.toHaveProperty("geo");
+    expect(note).not.toHaveProperty("fill");
+  });
+
   it("passes a valid shape through unchanged", () => {
     expect(readShape("s1", valid)).toEqual({ id: "s1", ...valid });
   });

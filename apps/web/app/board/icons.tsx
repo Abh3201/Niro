@@ -1,3 +1,5 @@
+import type { Fill, Geo } from "@niro/doc";
+import { geoPath, svgPathData } from "@niro/engine";
 import type { ReactNode } from "react";
 
 /** 20px line icons. Decorative: the buttons that use them carry the accessible name. */
@@ -283,4 +285,131 @@ export const VerticalAlignIcon = ({ valign }: { valign: "top" | "middle" | "bott
       <path d={`M7 ${y - 1.25}h6M7 ${y + 1.25}h6`} />
     </Icon>
   );
+};
+
+/** Shape sizes in the 20px icon box: square outlines in a square, the rest a little wider than tall. */
+const SQUARE_GEOS: ReadonlySet<Geo> = new Set(["octagon", "star", "cross", "ellipse"]);
+
+/** An outline (`Shape.geo`), drawn from the engine's own path for it. */
+export const GeoIcon = ({ geo, filled = false }: { geo: Geo; filled?: boolean }) => {
+  const square = SQUARE_GEOS.has(geo);
+  const path = geoPath(geo, square ? 15 : 17, square ? 15 : geo === "cylinder" ? 16 : 12);
+  return (
+    <Icon>
+      <g transform="translate(10 10)">
+        <path
+          d={svgPathData([...path.outline, ...path.details])}
+          fill={filled ? "currentColor" : "none"}
+          fillOpacity={filled ? 0.25 : undefined}
+        />
+      </g>
+    </Icon>
+  );
+};
+
+/** Several shapes together: the button that opens the shape picker. */
+export const ShapesIcon = () => (
+  <Icon>
+    <path d="M6 3l3.5 6h-7z" />
+    <circle cx="14" cy="6" r="3" />
+    <rect x="3" y="11.5" width="6" height="5" rx="0.5" />
+    <path d="M14 11l3 3-3 3-3-3z" />
+  </Icon>
+);
+
+/** How a shape is filled: solid, a light tint with an edge, or edge only. */
+export const FillIcon = ({ fill }: { fill: Fill }) => (
+  <Icon>
+    <rect
+      x="4"
+      y="4"
+      width="12"
+      height="12"
+      rx="2"
+      fill={fill === "none" ? "none" : "currentColor"}
+      fillOpacity={fill === "light" ? 0.25 : 1}
+    />
+  </Icon>
+);
+
+/** Lining shapes up: a guide line, and the shapes against it. */
+export const ArrangeIcon = ({
+  action,
+}: {
+  action:
+    | "left"
+    | "center"
+    | "right"
+    | "top"
+    | "middle"
+    | "bottom"
+    | "horizontal"
+    | "vertical"
+    | "tidy";
+}) => {
+  const bars: Record<typeof action, ReactNode> = {
+    left: (
+      <>
+        <path d="M3 3v14" />
+        <rect x="5.5" y="5" width="10" height="3" rx="0.5" />
+        <rect x="5.5" y="12" width="6" height="3" rx="0.5" />
+      </>
+    ),
+    center: (
+      <>
+        <path d="M10 3v14" />
+        <rect x="4.5" y="5" width="11" height="3" rx="0.5" />
+        <rect x="7" y="12" width="6" height="3" rx="0.5" />
+      </>
+    ),
+    right: (
+      <>
+        <path d="M17 3v14" />
+        <rect x="4.5" y="5" width="10" height="3" rx="0.5" />
+        <rect x="8.5" y="12" width="6" height="3" rx="0.5" />
+      </>
+    ),
+    top: (
+      <>
+        <path d="M3 3h14" />
+        <rect x="5" y="5.5" width="3" height="10" rx="0.5" />
+        <rect x="12" y="5.5" width="3" height="6" rx="0.5" />
+      </>
+    ),
+    middle: (
+      <>
+        <path d="M3 10h14" />
+        <rect x="5" y="4.5" width="3" height="11" rx="0.5" />
+        <rect x="12" y="7" width="3" height="6" rx="0.5" />
+      </>
+    ),
+    bottom: (
+      <>
+        <path d="M3 17h14" />
+        <rect x="5" y="4.5" width="3" height="10" rx="0.5" />
+        <rect x="12" y="8.5" width="3" height="6" rx="0.5" />
+      </>
+    ),
+    horizontal: (
+      <>
+        <path d="M3 3v14M17 3v14" />
+        <rect x="8.5" y="5" width="3" height="10" rx="0.5" />
+      </>
+    ),
+    vertical: (
+      <>
+        <path d="M3 3h14M3 17h14" />
+        <rect x="5" y="8.5" width="10" height="3" rx="0.5" />
+      </>
+    ),
+    tidy: (
+      <>
+        <rect x="3.5" y="3.5" width="5" height="5" rx="0.5" />
+        <rect x="11.5" y="3.5" width="5" height="5" rx="0.5" />
+        <rect x="3.5" y="11.5" width="5" height="5" rx="0.5" />
+        <rect x="11.5" y="11.5" width="5" height="5" rx="0.5" />
+      </>
+    ),
+  };
+  return <Icon>{bars[action]}</Icon>;
 };
