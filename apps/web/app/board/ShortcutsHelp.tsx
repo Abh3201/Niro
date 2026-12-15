@@ -31,6 +31,7 @@ const SECTIONS: ReadonlyArray<{ title: string; rows: ReadonlyArray<[string, stri
       ["Delete", "Delete"],
       [`${MOD} + C / X / V`, "Copy / cut / paste (also to other boards and tabs)"],
       [`${MOD} + D`, "Duplicate"],
+      [`${MOD} + Arrow keys`, "Add a joined copy of the selected note or shape on that side"],
       ["Alt + A / D / W / S", "Align left / right / top / bottom"],
       ["Alt + H / V", "Align centers across / middles down"],
       ["Alt + Shift + H / V", "Space evenly across / down"],
