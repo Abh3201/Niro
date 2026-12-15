@@ -12,6 +12,7 @@ test("frame times on a 10,000-shape board", async ({ page }) => {
   await page.goto("/?shapes=10000&seed=1");
   await page.waitForFunction(() => window.niroBench?.ready);
   expect(await page.evaluate(() => window.niroBench.shapes)).toBe(10_000);
+  const load = await page.evaluate(() => window.niroBench.load);
   const results: ScenarioResult[] = await page.evaluate(() => window.niroBench.run());
 
   const rows = results.map(
@@ -22,13 +23,23 @@ test("frame times on a 10,000-shape board", async ({ page }) => {
     "|---|---|---|---|---|---|",
     ...rows,
   ].join("\n");
-  console.log(`\n${table}\n`);
+  const loadTable = [
+    "| Opening the board | ms |",
+    "|---|---|",
+    ...Object.entries(load)
+      .filter(([name]) => name !== "updateKB")
+      .map(([name, ms]) => `| ${name} | ${ms} |`),
+  ].join("\n");
+  console.log(`\n${table}\n\n${loadTable}\n(update: ${load.updateKB} KB)\n`);
   writeFileSync(
     "bench-results.json",
-    `${JSON.stringify({ date: new Date().toISOString(), results }, null, 2)}\n`,
+    `${JSON.stringify({ date: new Date().toISOString(), load, results }, null, 2)}\n`,
   );
   if (process.env.GITHUB_STEP_SUMMARY)
-    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Frame times, 10,000 shapes\n\n${table}\n`);
+    appendFileSync(
+      process.env.GITHUB_STEP_SUMMARY,
+      `### Frame times, 10,000 shapes\n\n${table}\n\n${loadTable}\n`,
+    );
 });
 
 /**

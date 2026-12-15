@@ -25,6 +25,8 @@ declare global {
     niroBench: {
       ready: boolean;
       shapes: number;
+      /** How long opening the board took, step by step, in ms; and the update's size in KB. */
+      load: Record<string, number>;
       run(): Promise<ScenarioResult[]>;
       /** Shows the middle of the board at `zoom`, for looking at. */
       view(zoom: number): void;
@@ -44,10 +46,28 @@ const seed = Number(params.get("seed") ?? 1);
 const container = document.getElementById("board") as HTMLElement;
 
 const shapes = benchmarkBoard(count, seed);
-const doc = createYDocStore(new Y.Doc());
-doc.transact((tx) => {
-  for (const shape of shapes) tx.add(shape);
-});
+// The board as it arrives from the server or the browser's storage: one Yjs update.
+const update = (() => {
+  const source = new Y.Doc();
+  createYDocStore(source).transact((tx) => {
+    for (const shape of shapes) tx.add(shape);
+  });
+  return Y.encodeStateAsUpdate(source);
+})();
+
+/** How long opening the board takes, in ms, step by step. */
+const load: Record<string, number> = {};
+let mark = performance.now();
+const step = (name: string) => {
+  const now = performance.now();
+  load[name] = Math.round((now - mark) * 10) / 10;
+  mark = now;
+};
+const ydoc = new Y.Doc();
+Y.applyUpdate(ydoc, update);
+step("decode the update");
+const doc = createYDocStore(ydoc);
+step("read the shapes");
 
 let last: FrameStats | null = null;
 const engine = createEngine(container, {
@@ -56,6 +76,7 @@ const engine = createEngine(container, {
     last = stats;
   },
 });
+step("build the scene");
 
 // Top-level shapes are where they are on the board; everything else is in a frame.
 let minX = Number.POSITIVE_INFINITY;
@@ -329,8 +350,16 @@ async function compare(): Promise<{ differ: number; total: number }> {
   return { differ, total: w * h };
 }
 
+// The first frame: laying out text and drawing what's on screen.
+await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+finishCanvas();
+step("first frame");
+load.total = Object.values(load).reduce((a, b) => a + b, 0);
+load.updateKB = Math.round(update.byteLength / 1024);
+
 window.niroBench = {
   ready: true,
+  load,
   shapes: shapes.length,
   run,
   view: (zoom) => engine.setCamera(cameraAt(start, zoom)),
