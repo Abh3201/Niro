@@ -49,6 +49,7 @@ import { clearedBy, isEmptyPatch, type TextStyle, type TextStylePatch } from "./
 import { Scene } from "./scene";
 import { searchShapes } from "./search";
 import { HANDLE_SIZE, placeHandles } from "./selection";
+import { layerView, ShapesLayer } from "./shape-layer";
 import { shapeBounds, shapeCenter, shapeOutline } from "./shapes";
 import {
   duplicate,
@@ -394,7 +395,8 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
   if (!container.hasAttribute("aria-label")) container.setAttribute("aria-label", "Board");
 
   const background = new Layer(container, "background");
-  const shapes = new Layer(container, "shapes");
+  // Redraws everything when its canvas comes back from losing its memory.
+  const shapes = new ShapesLayer(container, () => redrawAll());
   const overlay = new Layer(container, "overlay");
   const layers = [background, shapes, overlay];
 
@@ -410,13 +412,12 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
   };
   // Text in a sticky note, box or ellipse shrinks to fit inside it; only a
   // text shape's text and a frame's name can reach past the outline.
-  const scene = new Scene(doc, {
-    extent: (shape) =>
-      drawnExtent(
-        shape,
-        shape.type === "text" || shape.type === "frame" ? textLayout(shape) : undefined,
-      ),
-  });
+  const sceneExtent = (shape: Shape) =>
+    drawnExtent(
+      shape,
+      shape.type === "text" || shape.type === "frame" ? textLayout(shape) : undefined,
+    );
+  const scene = new Scene(doc, { extent: sceneExtent });
   let state: EngineState = {
     camera: options.camera ?? { x: 0, y: 0, zoom: 1 },
     viewport: { width: 0, height: 0 },
@@ -471,11 +472,18 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     frame ??= requestAnimationFrame(render);
   };
 
-  const markDirty = (...dirty: Layer[]) => {
+  const markDirty = (...dirty: { dirty: boolean }[]) => {
     for (const layer of dirty) layer.dirty = true;
     schedule();
   };
   const markAllDirty = () => markDirty(...layers);
+  /** Draws every shape again next frame: something besides the board changed how they look. */
+  const redrawAll = () => {
+    shapes.invalidate();
+    markAllDirty();
+  };
+  /** The shape whose text the editor showed (so the canvas didn't) when the layer was last drawn. */
+  let paintedEditing: ShapeId | null = null;
 
   /** Tells `onPointerMove` where the pointer is on the board, when that changed. */
   const reportPointer = () => {
@@ -583,7 +591,10 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     markDirty(overlay);
   };
 
-  const images = new ImageCache(options.loadImage, () => markDirty(shapes));
+  const images = new ImageCache(options.loadImage, () => {
+    shapes.invalidate();
+    markDirty(shapes);
+  });
   const imageOf = (shape: Shape) => images.get(shape.asset);
 
   const selectedShapes = (): Shape[] =>
@@ -620,7 +631,7 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     layouts.clear();
     scene.remeasure();
     editor.update();
-    markAllDirty();
+    redrawAll();
   };
   document.fonts?.addEventListener("loadingdone", fontsLoaded);
   // Canvas text doesn't make a browser fetch a font the page serves: ask for them.
@@ -726,22 +737,29 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
 
     let drawn = 0;
     if (shapes.dirty) {
-      const ctx = shapes.ctx;
-      ctx.setTransform(pr, 0, 0, pr, 0, 0);
-      ctx.clearRect(0, 0, viewport.width, viewport.height);
-      // World -> device pixels: scale by zoom and pixel ratio, shift by the camera.
-      const scale = pr * camera.zoom;
-      ctx.setTransform(scale, 0, 0, scale, -camera.x * scale, -camera.y * scale);
       const editing = editor.editing;
-      drawn = paintShapes(ctx, scene.visible(visibleBounds(camera, viewport)), {
-        scene,
-        palette: theme.palette,
-        zoom: camera.zoom,
-        // The editor shows the text of the shape being edited.
-        textLayout: (shape) => (shape.id === editing ? undefined : textLayout(shape)),
-        stroke: (shape) => strokes.get(shape),
-        image: imageOf,
-      });
+      const damage = scene.takeDamage();
+      // The shape being edited shows its text in the editor, not on the
+      // canvas: starting or stopping changes how it's drawn.
+      if (editing !== paintedEditing && !damage.all) {
+        for (const id of [paintedEditing, editing]) {
+          const shape = id === null ? undefined : scene.get(id);
+          if (shape) damage.boxes.push(sceneExtent(shape));
+        }
+      }
+      paintedEditing = editing;
+      const view = layerView(camera, viewport, pr, shapes.canvas);
+      drawn = shapes.paint(view, damage, (ctx, boxes) =>
+        paintShapes(ctx, scene.visibleIn(boxes), {
+          scene,
+          palette: theme.palette,
+          zoom: camera.zoom,
+          // The editor shows the text of the shape being edited.
+          textLayout: (shape) => (shape.id === editing ? undefined : textLayout(shape)),
+          stroke: (shape) => strokes.get(shape),
+          image: imageOf,
+        }),
+      ).drawn;
       shapes.dirty = false;
       // Shapes or the camera moved: the editor moves with them.
       editor.update();
@@ -1599,7 +1617,7 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
   const onColorSchemeChange = () => {
     theme = readTheme(container, isDark());
     overviewCache = null;
-    markAllDirty();
+    redrawAll();
     // The minimap's colors follow the theme.
     setState({ ...state });
   };
@@ -1690,7 +1708,7 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
       colorScheme = scheme;
       onColorSchemeChange();
     },
-    invalidate: markAllDirty,
+    invalidate: redrawAll,
     destroy() {
       interaction.cancel();
       editor.stop();

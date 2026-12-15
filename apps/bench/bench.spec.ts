@@ -30,3 +30,26 @@ test("frame times on a 10,000-shape board", async ({ page }) => {
   if (process.env.GITHUB_STEP_SUMMARY)
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Frame times, 10,000 shapes\n\n${table}\n`);
 });
+
+/**
+ * The shapes canvas is drawn piece by piece: a pan reuses the last frame
+ * and draws the strips it uncovered, an edit draws again only where the
+ * shapes were and are. After many of both, it must look exactly as if it
+ * had been drawn all at once.
+ */
+test("drawing piece by piece matches drawing it all", async ({ page }) => {
+  await page.goto("/?shapes=3000&seed=2");
+  await page.waitForFunction(() => window.niroBench?.ready);
+  for (const [zoom, seed] of [
+    [1, 1],
+    [0.25, 2],
+    [0.05, 3],
+    [0.6, 4],
+  ] as const) {
+    const { differ, total } = await page.evaluate(([z, s]) => window.niroBench.verify(z, 150, s), [
+      zoom,
+      seed,
+    ] as const);
+    expect(differ, `${differ} of ${total} pixels differ at zoom ${zoom}`).toBe(0);
+  }
+});
