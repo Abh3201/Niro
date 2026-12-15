@@ -1,3 +1,4 @@
+export type { AlignEdge, DistributeAxis } from "./align";
 export { benchmarkBoard } from "./bench-board";
 export * from "./camera";
 export { backingStoreSize } from "./canvas";

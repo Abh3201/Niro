@@ -165,6 +165,10 @@ body {
   min-width: 0;
 }
 
+.arrange-picker {
+  grid-template-columns: repeat(3, 36px);
+}
+
 .panel .menu-popover button {
   display: flex;
   justify-content: space-between;

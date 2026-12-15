@@ -28,6 +28,7 @@ import {
 import { type MouseEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
   AlignIcon,
+  ArrangeIcon,
   BringForwardIcon,
   BringToFrontIcon,
   DuplicateIcon,
@@ -118,6 +119,7 @@ export function SelectionPanel({ engine }: { engine: Engine }) {
   const line = useEngineState(engine, (s) => s.selectionLine, null);
   const text = useEngineState(engine, (s) => s.selectionText, null);
   const outline = useEngineState(engine, (s) => s.selectionOutline, null);
+  const arrangeable = useEngineState(engine, (s) => s.arrangeable, 0);
   // Swatches show each color the way the board draws it in this theme.
   const palette = useDarkTheme() ? DARK_PALETTE : LIGHT_PALETTE;
   const hasText = text !== null && selection.length > 0 && !readOnly && !locked;
@@ -292,6 +294,40 @@ export function SelectionPanel({ engine }: { engine: Engine }) {
         >
           <SendToBackIcon />
         </button>
+        {arrangeable >= 2 && (
+          <MenuButton
+            label="Align and arrange"
+            title="Align, space evenly, or tidy into a grid"
+            icon={<ArrangeIcon action="left" />}
+            testId="arrange-menu"
+            side="below"
+          >
+            {(close) => (
+              <fieldset className="shape-picker arrange-picker">
+                <legend className="visually-hidden">Align and arrange</legend>
+                {ARRANGE_ACTIONS.map(({ action, label, keys }) => (
+                  <button
+                    key={action}
+                    type="button"
+                    aria-label={label}
+                    title={`${label} (${keys})`}
+                    data-testid={`arrange-${action}`}
+                    disabled={(action === "horizontal" || action === "vertical") && arrangeable < 3}
+                    onClick={() => {
+                      if (action === "tidy") engine.tidySelection();
+                      else if (action === "horizontal" || action === "vertical")
+                        engine.distributeSelection(action);
+                      else engine.alignSelection(action);
+                      close();
+                    }}
+                  >
+                    <ArrangeIcon action={action} />
+                  </button>
+                ))}
+              </fieldset>
+            )}
+          </MenuButton>
+        )}
         {(canGroup || canUngroup) && <span className="divider" />}
         {canGroup && (
           <button
@@ -418,6 +454,18 @@ export function SelectionPanel({ engine }: { engine: Engine }) {
     </>
   );
 }
+
+const ARRANGE_ACTIONS = [
+  { action: "left", label: "Align left", keys: "Alt A" },
+  { action: "center", label: "Align centers across", keys: "Alt H" },
+  { action: "right", label: "Align right", keys: "Alt D" },
+  { action: "top", label: "Align top", keys: "Alt W" },
+  { action: "middle", label: "Align middles", keys: "Alt V" },
+  { action: "bottom", label: "Align bottom", keys: "Alt S" },
+  { action: "horizontal", label: "Space evenly across", keys: "Alt Shift H" },
+  { action: "vertical", label: "Space evenly down", keys: "Alt Shift V" },
+  { action: "tidy", label: "Tidy into a grid", keys: "Alt Shift T" },
+] as const;
 
 const FILL_LABELS: Record<Fill, string> = {
   solid: "Fill: solid",

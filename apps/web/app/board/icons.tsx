@@ -331,3 +331,85 @@ export const FillIcon = ({ fill }: { fill: Fill }) => (
     />
   </Icon>
 );
+
+/** Lining shapes up: a guide line, and the shapes against it. */
+export const ArrangeIcon = ({
+  action,
+}: {
+  action:
+    | "left"
+    | "center"
+    | "right"
+    | "top"
+    | "middle"
+    | "bottom"
+    | "horizontal"
+    | "vertical"
+    | "tidy";
+}) => {
+  const bars: Record<typeof action, ReactNode> = {
+    left: (
+      <>
+        <path d="M3 3v14" />
+        <rect x="5.5" y="5" width="10" height="3" rx="0.5" />
+        <rect x="5.5" y="12" width="6" height="3" rx="0.5" />
+      </>
+    ),
+    center: (
+      <>
+        <path d="M10 3v14" />
+        <rect x="4.5" y="5" width="11" height="3" rx="0.5" />
+        <rect x="7" y="12" width="6" height="3" rx="0.5" />
+      </>
+    ),
+    right: (
+      <>
+        <path d="M17 3v14" />
+        <rect x="4.5" y="5" width="10" height="3" rx="0.5" />
+        <rect x="8.5" y="12" width="6" height="3" rx="0.5" />
+      </>
+    ),
+    top: (
+      <>
+        <path d="M3 3h14" />
+        <rect x="5" y="5.5" width="3" height="10" rx="0.5" />
+        <rect x="12" y="5.5" width="3" height="6" rx="0.5" />
+      </>
+    ),
+    middle: (
+      <>
+        <path d="M3 10h14" />
+        <rect x="5" y="4.5" width="3" height="11" rx="0.5" />
+        <rect x="12" y="7" width="3" height="6" rx="0.5" />
+      </>
+    ),
+    bottom: (
+      <>
+        <path d="M3 17h14" />
+        <rect x="5" y="4.5" width="3" height="10" rx="0.5" />
+        <rect x="12" y="8.5" width="3" height="6" rx="0.5" />
+      </>
+    ),
+    horizontal: (
+      <>
+        <path d="M3 3v14M17 3v14" />
+        <rect x="8.5" y="5" width="3" height="10" rx="0.5" />
+      </>
+    ),
+    vertical: (
+      <>
+        <path d="M3 3h14M3 17h14" />
+        <rect x="5" y="8.5" width="10" height="3" rx="0.5" />
+      </>
+    ),
+    tidy: (
+      <>
+        <rect x="3.5" y="3.5" width="5" height="5" rx="0.5" />
+        <rect x="11.5" y="3.5" width="5" height="5" rx="0.5" />
+        <rect x="3.5" y="11.5" width="5" height="5" rx="0.5" />
+        <rect x="11.5" y="11.5" width="5" height="5" rx="0.5" />
+      </>
+    ),
+  };
+  return <Icon>{bars[action]}</Icon>;
+};
