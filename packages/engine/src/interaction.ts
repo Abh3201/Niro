@@ -26,6 +26,7 @@ import {
   type Point,
   unionBoxes,
 } from "./geometry";
+import { canQuickConnect, connectHandleAt, type Side } from "./quick-connect";
 import type { Scene } from "./scene";
 import {
   frameCenter,
@@ -131,6 +132,10 @@ export interface EditorHost {
   arrowRoute?(): LineRoute;
   /** The outline the rectangle tool draws, and how new rectangles and ellipses are filled. */
   newOutline?(): { geo: Geo; fill: Fill };
+  /** Adds a copy of `id` beside its `side`, joined to it by an arrow (see `quick-connect.ts`). */
+  quickConnect?(id: ShapeId, side: Side): void;
+  /** True while a shape's text is being edited. */
+  editing?(): boolean;
 }
 
 /** Hit tolerance around shapes and lines, in CSS pixels. */
@@ -202,6 +207,8 @@ type Gesture =
       from: ShapeId | null;
       target: ShapeId | null;
     }
+  /** Pressed a quick-connect "+": a click adds a joined copy, a drag draws an arrow from the shape. */
+  | { kind: "connect"; start: ToolPointer; from: ShapeId; side: Side }
   /** The laser pointer: shown to everyone, never stored. */
   | { kind: "laser" }
   /** A pen stroke, drawn in the overlay until it's finished. */
@@ -363,6 +370,18 @@ export class Interaction {
       this.host.overlayChanged();
       return;
     }
+    if (g.kind === "connect") {
+      if (distance(p.screen, g.start.screen) < dragThreshold(p)) return;
+      this.holdStep();
+      this.gesture = {
+        kind: "create",
+        start: g.start,
+        type: "arrow",
+        id: null,
+        from: g.from,
+        target: null,
+      };
+    }
     if (g.kind === "pending") {
       if (distance(p.screen, g.start.screen) < dragThreshold(p)) return;
       if (g.onDrag === "move") this.beginMove(g.start);
@@ -386,6 +405,7 @@ export class Interaction {
     this.snapGuides = [];
     if (g.kind === "laser") this.host.laser?.(null);
     if (g.kind === "pending") g.onClick?.();
+    if (g.kind === "connect") this.host.quickConnect?.(g.from, g.side);
     if (g.kind === "resize") this.finishResize(g);
     if (g.kind === "create") this.finishCreate(g, p);
     if (g.kind === "text") this.finishText(g, p);
@@ -459,6 +479,7 @@ export class Interaction {
         cursor = resizeCursor(handle.handle, frame?.kind === "box" ? frame.shape.rotation : 0);
       else if (handle?.kind === "rotate") cursor = "grab";
       else if (handle?.kind === "line-end") cursor = "crosshair";
+      else if (this.connectAt(p)) cursor = "pointer";
       else hovered = this.unitAt(p);
     }
     if (hovered !== this.hoveredId || cursor !== this.hoverCursor) {
@@ -466,6 +487,27 @@ export class Interaction {
       this.hoverCursor = cursor;
       this.host.overlayChanged();
     }
+  }
+
+  /**
+   * The quick-connect "+" under `p`: one of four beside the one note or
+   * shape selected, when the board can be edited.
+   */
+  connectAt(p: ToolPointer): { from: ShapeId; side: Side } | null {
+    const shape = this.connectable();
+    if (!shape) return null;
+    const side = connectHandleAt(shape, this.host.camera(), p.screen);
+    return side && { from: shape.id, side };
+  }
+
+  /** The shape that shows quick-connect "+"s now, if any. */
+  connectable(): Shape | null {
+    const { host } = this;
+    if (!host.quickConnect || host.doc.readOnly || host.tool() !== "select") return null;
+    if (host.editing?.()) return null;
+    if (this.gesture.kind !== "idle") return null;
+    const frame = this.frame();
+    return frame?.kind === "box" && canQuickConnect(frame.shape) ? frame.shape : null;
   }
 
   /** What a click at `p` would select: the shape there, or the group it's in. */
@@ -505,6 +547,12 @@ export class Interaction {
           before: frame.shape,
           target: handle.end === "start" ? frame.shape.from : frame.shape.to,
         };
+      return true;
+    }
+
+    const connect = this.connectAt(p);
+    if (connect) {
+      this.gesture = { kind: "connect", start: p, ...connect };
       return true;
     }
 

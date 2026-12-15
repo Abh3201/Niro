@@ -58,6 +58,13 @@ import { type Overview, overviewOf } from "./overview";
 import { paintShapes } from "./paint";
 import { type RemotePeer, SmoothedCursors } from "./presence";
 import { presentationOrder, slideView } from "./presentation";
+import {
+  CONNECT_HANDLE_RADIUS,
+  canQuickConnect,
+  connectedPair,
+  connectHandles,
+  type Side,
+} from "./quick-connect";
 import { DARK_PALETTE, drawnExtent, LIGHT_PALETTE, type Palette } from "./render";
 import { clearedBy, isEmptyPatch, type TextStyle, type TextStylePatch } from "./rich-text";
 import { Scene } from "./scene";
@@ -75,6 +82,7 @@ import {
   noteAt,
   type OutlineStyle,
   outermost,
+  placeNew,
   placeOnNote,
   remove,
   reorder,
@@ -305,6 +313,13 @@ export interface Engine {
    * glides the view to show them.
    */
   insertTemplate(shapes: readonly Shape[]): void;
+  /**
+   * Quick connect: adds a copy of the one selected note or shape (same
+   * size and style, no text) beside its `side`, joined to it by an arrow,
+   * as one undo step, and starts editing the copy's text. Does nothing
+   * unless one unlocked note, rectangle or ellipse is selected.
+   */
+  connectSelection(side: Side): void;
   /** A picture of a template's shapes, as an SVG document, drawn like an export. */
   templatePreview(shapes: readonly Shape[]): string | null;
   /**
@@ -398,6 +413,13 @@ const FRAME_PLACEHOLDER = "Frame";
 /** Distance a duplicate is offset from the original, and arrow-key nudges, in world units. */
 const DUPLICATE_OFFSET = 24;
 const NUDGE = { small: 1, large: 10 };
+/** Ctrl/⌘ + these add a joined copy of the selected shape on that side. */
+const CONNECT_KEYS: Record<string, Side> = {
+  ArrowUp: "top",
+  ArrowRight: "right",
+  ArrowDown: "bottom",
+  ArrowLeft: "left",
+};
 /** How much of the screen a revealed shape fills at most, across or down. */
 const REVEAL_SHARE = 0.6;
 /** Space kept between a template and what's already on the board, in board units. */
@@ -770,6 +792,8 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     laser,
     arrowRoute: () => arrowRoute,
     newOutline: () => ({ geo: state.shapeGeo, fill: shapeFill }),
+    quickConnect: (id, side) => quickConnect(id, side),
+    editing: () => state.editing !== null,
   };
   const interaction = new Interaction(host);
 
@@ -960,6 +984,29 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
         ctx.fill();
         ctx.stroke();
       }
+    }
+    // Quick-connect "+"s beside the one note or shape selected.
+    const connectable = interaction.connectable();
+    if (connectable) {
+      ctx.save();
+      ctx.lineWidth = 1.5;
+      for (const { at } of connectHandles(connectable, camera)) {
+        ctx.beginPath();
+        ctx.arc(at.x, at.y, CONNECT_HANDLE_RADIUS, 0, Math.PI * 2);
+        ctx.fillStyle = handleFill;
+        ctx.globalAlpha = 0.95;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.stroke();
+        const arm = CONNECT_HANDLE_RADIUS * 0.5;
+        ctx.beginPath();
+        ctx.moveTo(at.x - arm, at.y);
+        ctx.lineTo(at.x + arm, at.y);
+        ctx.moveTo(at.x, at.y - arm);
+        ctx.lineTo(at.x, at.y + arm);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     // The shape an arrow end being dragged would attach to.
@@ -1388,6 +1435,26 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
       stroke: () => undefined,
     });
 
+  function quickConnect(id: ShapeId, side: Side) {
+    const source = scene.get(id);
+    if (doc.readOnly || !source || !canQuickConnect(source) || isLocked(scene, id)) return;
+    interaction.cancel();
+    const { shape, arrow } = connectedPair(scene, source, side, arrowRoute);
+    doc.checkpoint();
+    // One after the other, so each lands in the frame it's in, the arrow on top.
+    transact(doc, scene, (tx) => tx.add({ ...shape, ...placeNew(scene, shape) }));
+    transact(doc, scene, (tx) => tx.add({ ...arrow, ...placeNew(scene, arrow) }));
+    doc.checkpoint();
+    setSelection([shape.id]);
+    bringIntoView(shape.id);
+    editText(shape.id);
+  }
+
+  const connectSelection = (side: Side) => {
+    const [only] = state.selection;
+    if (state.selection.length === 1 && only) quickConnect(only, side);
+  };
+
   const insertTemplate = (list: readonly Shape[]) => {
     if (doc.readOnly || list.length === 0) return;
     interaction.cancel();
@@ -1725,6 +1792,14 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
       return true;
     }
 
+    // Ctrl/⌘ + an arrow key grows a joined copy of the selected shape that way, as in Whimsical.
+    const connectSide = CONNECT_KEYS[event.key];
+    if (mod && !event.altKey && !event.shiftKey && connectSide && state.selection.length === 1) {
+      const only = scene.get(state.selection[0] as ShapeId);
+      if (!only || !canQuickConnect(only) || doc.readOnly) return false;
+      connectSelection(connectSide);
+      return true;
+    }
     if (mod && !event.altKey) {
       if (key === "z") event.shiftKey ? redo() : undo();
       else if (key === "y") redo();
@@ -1884,6 +1959,7 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     pasteText,
     insertTemplate,
     templatePreview,
+    connectSelection,
     insertImage,
     toggleReaction,
     editText,
