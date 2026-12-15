@@ -71,4 +71,6 @@ How it's checked:
 - **Letters** are now placed by moving the context to them rather than passing their position: the context keeps its transform in doubles, while positions divided by a small font scale became large numbers rounded to floats, putting letters a pixel to either side depending on where the board was when drawn.
 - **The tree.** A property test makes random additions (into groups, frames, notes and shapes that can't hold others), deletions, reorders, changes of frame and pasted groups, and checks the scene ends up equal to one built from scratch.
 
+Tried and dropped: **stretching the last picture while a zoom gesture goes on** (as map apps do), drawing it sharp once the zoom rests. In software rendering, stretching a 2880 × 1800 picture cost more than drawing the shapes: the zoom row went from 12 to 24.7 ms with smoothing, 13.7 without. It may well pay off on a GPU, but nothing here can measure that, so it isn't in.
+
 What's still open: zooming draws every shape on every frame (the zoom row above); the copy of the picture on each pan is the floor for panning in software (about 3.6 ms here, far less with a GPU); and `drawnExtent` must still cover everything a shape draws, now for edits as well as culling: a shape drawn outside it would leave marks behind until the next full drawing.
