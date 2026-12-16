@@ -98,6 +98,9 @@ describe("HTTP", () => {
     expect(text).toContain("# TYPE niro_connections gauge\nniro_connections 1\n");
     expect(text).toContain("\nniro_rooms 1\n");
     expect(text).toMatch(/\nniro_messages_received_total [1-9]/);
+    expect(text).toMatch(/\nniro_messages_sent_total [1-9]/);
+    expect(text).toMatch(/\nniro_sent_bytes_total [1-9]/);
+    expect(text).toContain("# TYPE niro_presence_batches_total counter\n");
     expect(text).toContain('\nniro_connections_rejected_total{reason="room_full"} 0\n');
     expect(text).toContain('\nniro_flush_duration_seconds_bucket{le="+Inf"} 0\n');
   });

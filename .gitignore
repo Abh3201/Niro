@@ -11,6 +11,8 @@ test-results/
 .DS_Store
 *.log
 bench-results.json
+bench-server-results.json
+bench-profiles/
 out/
 *.PublishSettings
 .vercel/

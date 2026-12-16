@@ -145,8 +145,8 @@ export async function runScenario(
   }
   const length = room?.doc.getText("t").length;
   if (length !== inserted) violations.push(`text has ${length} characters; ${inserted} were typed`);
-  if (room && presentIn(room.awareness).join() !== everyone.join()) {
-    violations.push(`server sees presence [${presentIn(room.awareness)}], expected [${everyone}]`);
+  if (room && room.present().join() !== everyone.join()) {
+    violations.push(`server sees presence [${room.present()}], expected [${everyone}]`);
   }
 
   // One last edit, and everyone leaves before it's written: closing the

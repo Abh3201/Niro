@@ -64,6 +64,9 @@ importers:
       '@niro/doc':
         specifier: workspace:*
         version: link:../../packages/doc
+      '@niro/engine':
+        specifier: workspace:*
+        version: link:../../packages/engine
       '@niro/sync':
         specifier: workspace:*
         version: link:../../packages/sync

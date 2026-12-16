@@ -1,10 +1,9 @@
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
-import { Awareness, applyAwarenessUpdate, removeAwarenessStates } from "y-protocols/awareness";
 import * as sync from "y-protocols/sync";
 import * as Y from "yjs";
+import { mergeMany } from "./merge";
 import {
-  awarenessMessage,
   CloseCode,
   HEARTBEAT,
   MessageType,
@@ -12,6 +11,7 @@ import {
   syncStep1,
   syncUpdate,
 } from "./protocol";
+import { defaultSchedule, type Schedule } from "./schedule";
 
 export type Role = "edit" | "view";
 
@@ -20,8 +20,9 @@ export interface Peer {
   /**
    * `droppable` marks messages that may be skipped when the peer is behind
    * (cursors: the next one replaces them). Document updates never are.
+   * Returns whether it was sent: false when it was skipped.
    */
-  send(data: Uint8Array, droppable: boolean): void;
+  send(data: Uint8Array, droppable: boolean): boolean;
   close(code: number, reason: string): void;
 }
 
@@ -38,10 +39,59 @@ const MAX_AWARENESS_STATE = 16 * 1024;
  */
 export const MAX_PENDING_BYTES = 2 * 1024 * 1024;
 
+/**
+ * Presence goes out at most this often, as one message with everything
+ * that changed since the last. Browsers send cursors at 20 Hz, so in a big
+ * room this turns N people's cursors from N² messages a second into 20 N,
+ * for at most one interval of delay.
+ */
+export const PRESENCE_INTERVAL_MS = 50;
+
+/**
+ * The interval in a room of `members` connections. Batching saves the
+ * most where a change goes to many; in a small room it would only add
+ * delay. So the interval grows by 5 ms for each other connection, up to
+ * `PRESENCE_INTERVAL_MS` from 11 on. Each connection gets at most
+ * 1000 / interval presence messages a second: a room of up to 11 sends
+ * at most 400 a second in all, a bigger one 20 a second to each.
+ */
+export function presenceInterval(members: number): number {
+  return Math.min(PRESENCE_INTERVAL_MS, 5 * Math.max(0, members - 1));
+}
+
+/**
+ * A presence state nobody has renewed for this long is dropped. Browsers
+ * renew theirs every 15 s (y-protocols' awareness does), so only one that
+ * froze or lost its timers goes: what y-protocols itself does on a server.
+ */
+export const PRESENCE_TIMEOUT_MS = 30_000;
+
 interface Member {
   readonly role: Role;
   /** The awareness client id this connection speaks for, once it has said. */
   clientId: number | null;
+  /** A presence batch was skipped for this peer: it gets everyone's at the next one. */
+  missedPresence: boolean;
+}
+
+interface PresenceEntry {
+  /** y-protocols' clock: each new state from a client has a higher one. */
+  clock: number;
+  /** The state as its client sent it, JSON, or null once the client has gone. */
+  json: string | null;
+  /** When it was last set or renewed (`Date.now()`), for the timeout. */
+  renewedAt: number;
+}
+
+export interface RoomOptions {
+  /**
+   * Timer for batching what the room sends: a delay of 0 means "once the
+   * messages that arrived together have been handled". Injectable, with
+   * `now`, so tests run in virtual time. Returns a cancel function.
+   */
+  schedule?: Schedule;
+  /** Milliseconds, on the clock `schedule` runs on. */
+  now?: () => number;
 }
 
 /**
@@ -53,23 +103,51 @@ interface Member {
  *   (step 1); the client answers with what the room is missing (step 2) and
  *   sends its own state vector, which the room answers the same way.
  * - Every update an editor sends is applied and relayed to everyone else
- *   (see `receiveSync` for when its sender gets it back too).
+ *   (see `receiveSync` for when its sender gets it back too). Updates that
+ *   arrive together (the event loop handled them in one turn) go out
+ *   merged, as one message per connection instead of one per update.
  *   Updates from view-only connections are dropped, and so is every update
  *   once the room is read-only (`setReadOnly`).
- * - Presence is relayed but never touches the document.
+ * - Presence is relayed but never touches the document. It goes out in
+ *   batches (`presenceInterval`), each state as its client wrote it:
+ *   the room checks it is JSON but never re-encodes it.
  */
 export class Room {
   readonly doc = new Y.Doc();
-  readonly awareness = new Awareness(this.doc);
-  readonly stats = { updatesApplied: 0, updatesRefused: 0 };
+  readonly stats = {
+    updatesApplied: 0,
+    updatesRefused: 0,
+    /** Messages of document updates sent out, each to every connection. */
+    updateBatches: 0,
+    /** Messages of presence sent out, each to every connection. */
+    presenceBatches: 0,
+  };
   private readonly members = new Map<Peer, Member>();
   private readOnlyReason: string | null = null;
+  private readonly schedule: Schedule;
+  private readonly now: () => number;
 
-  constructor() {
-    // The server is not a participant: it has no presence of its own.
-    this.awareness.setLocalState(null);
-    this.doc.on("update", this.relayUpdate);
-    this.awareness.on("update", this.relayAwareness);
+  /** Updates applied but not yet relayed, and the connection each came from. */
+  private outbox: { update: Uint8Array; origin: unknown }[] = [];
+  private cancelRelay: (() => void) | null = null;
+
+  private readonly presence = new Map<number, PresenceEntry>();
+  /** Clients whose presence changed since the last batch. */
+  private readonly changed = new Set<number>();
+  private cancelPresence: (() => void) | null = null;
+  /** When the last presence batch went out, for spacing them. */
+  private lastPresenceAt = Number.NEGATIVE_INFINITY;
+  private readonly expiry: ReturnType<typeof setInterval>;
+  private destroyed = false;
+
+  constructor(options: RoomOptions = {}) {
+    this.schedule = options.schedule ?? defaultSchedule;
+    this.now = options.now ?? (() => performance.now());
+    this.doc.on("update", this.queueUpdate);
+    // Real time, like y-protocols' own timeout: in a test's virtual time
+    // nothing renews presence, so nothing should expire it either.
+    this.expiry = setInterval(this.expirePresence, PRESENCE_TIMEOUT_MS / 6);
+    (this.expiry as { unref?: () => void }).unref?.();
   }
 
   get size(): number {
@@ -81,6 +159,19 @@ export class Room {
     return this.readOnlyReason;
   }
 
+  /** The awareness client ids with a presence state, sorted. */
+  present(): number[] {
+    const ids: number[] = [];
+    for (const [id, entry] of this.presence) if (entry.json !== null) ids.push(id);
+    return ids.sort((a, b) => a - b);
+  }
+
+  /** A client's presence state, parsed, or undefined when it has none. */
+  presenceOf(clientId: number): unknown {
+    const json = this.presence.get(clientId)?.json;
+    return json == null ? undefined : JSON.parse(json);
+  }
+
   /**
    * Stops taking changes from anyone and tells everyone why, now and as
    * they join. For limits: refusing every update after the one that crossed
@@ -89,17 +180,23 @@ export class Room {
   setReadOnly(reason: string): void {
     if (this.readOnlyReason !== null) return;
     this.readOnlyReason = reason;
+    // Whatever was applied before the line goes out before the news.
+    this.relay();
     const message = readOnlyMessage(reason);
     for (const peer of this.members.keys()) peer.send(message, false);
   }
 
   join(peer: Peer, role: Role): void {
-    this.members.set(peer, { role, clientId: null });
+    // What was applied before this peer joined reaches it through the
+    // handshake; relayed as well, it would arrive twice.
+    this.relay();
+    const member: Member = { role, clientId: null, missedPresence: false };
+    this.members.set(peer, member);
     // Before step 1, so the client knows by the time it's caught up.
     if (this.readOnlyReason !== null) peer.send(readOnlyMessage(this.readOnlyReason), false);
     peer.send(syncStep1(this.doc), false);
-    const present = [...this.awareness.getStates().keys()];
-    if (present.length > 0) peer.send(awarenessMessage(this.awareness, present), true);
+    const everyone = this.presenceMessage("present");
+    if (everyone && !peer.send(everyone, true)) member.missedPresence = true;
   }
 
   receive(peer: Peer, data: Uint8Array): void {
@@ -122,14 +219,23 @@ export class Room {
     const member = this.members.get(peer);
     if (!member) return;
     this.members.delete(peer);
-    if (member.clientId !== null) removeAwarenessStates(this.awareness, [member.clientId], null);
+    if (member.clientId !== null) this.removePresence(member.clientId);
+  }
+
+  /** Sends whatever is waiting to go out now, rather than at its batch's time. */
+  flush(): void {
+    this.relay();
+    this.sendPresence();
   }
 
   destroy(): void {
+    this.destroyed = true;
+    this.cancelRelay?.();
+    this.cancelPresence?.();
+    clearInterval(this.expiry);
+    this.outbox = [];
     this.members.clear();
-    this.awareness.off("update", this.relayAwareness);
-    this.doc.off("update", this.relayUpdate);
-    this.awareness.destroy();
+    this.doc.off("update", this.queueUpdate);
     this.doc.destroy();
   }
 
@@ -168,6 +274,38 @@ export class Room {
     return (pendingStructs?.update.length ?? 0) + (pendingDs?.length ?? 0);
   }
 
+  /** Every change to the document, whoever made it, waits here for the end of the turn. */
+  private readonly queueUpdate = (update: Uint8Array, origin: unknown) => {
+    if (this.destroyed) return;
+    this.outbox.push({ update, origin });
+    this.cancelRelay ??= this.schedule(0, () => {
+      this.cancelRelay = null;
+      this.relay();
+    });
+  };
+
+  /**
+   * Sends the waiting updates as one. When they all came from one
+   * connection, it doesn't get them back. Updates from several go to all of
+   * them: each gets its own back, which Yjs ignores, and that costs a few
+   * bytes where leaving each one's out would cost a merge per sender.
+   */
+  private relay(): void {
+    this.cancelRelay?.();
+    this.cancelRelay = null;
+    const batch = this.outbox;
+    if (batch.length === 0) return;
+    this.outbox = [];
+    // Loading a board, or the last person's final edits: nobody to tell.
+    if (this.members.size === 0) return;
+    const first = batch[0] as { update: Uint8Array; origin: unknown };
+    const sender = batch.every((entry) => entry.origin === first.origin) ? first.origin : null;
+    const update = mergeMany(batch.map((entry) => entry.update));
+    const message = syncUpdate(update);
+    this.stats.updateBatches++;
+    for (const peer of this.members.keys()) if (peer !== sender) peer.send(message, false);
+  }
+
   /**
    * A connection speaks for one awareness client: the first one it names.
    * If another connection held that client, the newer one takes it over:
@@ -175,45 +313,130 @@ export class Room {
    * connection died. Presence is not authenticated; anyone with the link
    * could claim someone's cursor, as they could edit the board.
    */
-  private receiveAwareness(peer: Peer, member: Member, decoder: decoding.Decoder): void {
-    const update = decoding.readVarUint8Array(decoder);
-    const entries = decoding.createDecoder(update);
+  private receiveAwareness(_peer: Peer, member: Member, decoder: decoding.Decoder): void {
+    const entries = decoding.createDecoder(decoding.readVarUint8Array(decoder));
     const count = decoding.readVarUint(entries);
-    const kept = encoding.createEncoder();
-    let keptCount = 0;
-    const body = encoding.createEncoder();
     for (let i = 0; i < count; i++) {
       const clientId = decoding.readVarUint(entries);
       const clock = decoding.readVarUint(entries);
-      const state = decoding.readVarString(entries);
+      const json = decoding.readVarString(entries);
       if (member.clientId === null) {
         for (const other of this.members.values())
           if (other.clientId === clientId) other.clientId = null;
         member.clientId = clientId;
       }
-      if (clientId !== member.clientId || state.length > MAX_AWARENESS_STATE) continue;
-      encoding.writeVarUint(body, clientId);
-      encoding.writeVarUint(body, clock);
-      encoding.writeVarString(body, state);
-      keptCount++;
+      if (clientId !== member.clientId || json.length > MAX_AWARENESS_STATE) continue;
+      // Relayed as sent, but only if it is JSON: one bad state in a batch
+      // would make every browser drop the whole batch.
+      const state: unknown = JSON.parse(json);
+      this.setPresence(clientId, clock, state === null ? null : json);
     }
-    if (keptCount === 0) return;
-    encoding.writeVarUint(kept, keptCount);
-    encoding.writeUint8Array(kept, encoding.toUint8Array(body));
-    applyAwarenessUpdate(this.awareness, encoding.toUint8Array(kept), peer);
   }
 
-  private readonly relayUpdate = (update: Uint8Array, origin: unknown) => {
-    const message = syncUpdate(update);
-    for (const peer of this.members.keys()) if (peer !== origin) peer.send(message, false);
+  /** y-protocols' rule: a newer clock wins, and a removal wins at the same clock. */
+  private setPresence(clientId: number, clock: number, json: string | null): void {
+    const current = this.presence.get(clientId);
+    const currentClock = current?.clock ?? 0;
+    const newer =
+      currentClock < clock ||
+      (currentClock === clock && json === null && current !== undefined && current.json !== null);
+    if (!newer) return;
+    // Nothing to tell anyone about a client that was never here leaving.
+    if (json === null && (current === undefined || current.json === null)) {
+      this.presence.set(clientId, { clock, json, renewedAt: Date.now() });
+      return;
+    }
+    this.presence.set(clientId, { clock, json, renewedAt: Date.now() });
+    this.changed.add(clientId);
+    this.schedulePresence();
+  }
+
+  /** The client has gone: everyone else drops its presence. Its clock stays, so a late state can't bring it back. */
+  private removePresence(clientId: number): void {
+    const current = this.presence.get(clientId);
+    if (!current || current.json === null) return;
+    this.setPresence(clientId, current.clock, null);
+  }
+
+  private readonly expirePresence = () => {
+    const now = Date.now();
+    for (const [clientId, entry] of this.presence) {
+      if (now - entry.renewedAt < PRESENCE_TIMEOUT_MS) continue;
+      // Removed long ago: forget the clock too. Its connection is gone, so
+      // nothing can send a state older than it any more.
+      if (entry.json === null) this.presence.delete(clientId);
+      else this.removePresence(clientId);
+    }
   };
 
-  private readonly relayAwareness = (
-    changes: { added: number[]; updated: number[]; removed: number[] },
-    origin: unknown,
-  ) => {
-    const changed = [...changes.added, ...changes.updated, ...changes.removed];
-    const message = awarenessMessage(this.awareness, changed);
-    for (const peer of this.members.keys()) if (peer !== origin) peer.send(message, true);
-  };
+  /** Leading and trailing: a lone change goes out at once, a stream of them once per interval. */
+  private schedulePresence(): void {
+    if (this.cancelPresence || this.destroyed) return;
+    const interval = presenceInterval(this.members.size);
+    const wait = Math.max(0, this.lastPresenceAt + interval - this.now());
+    this.cancelPresence = this.schedule(wait, () => {
+      this.cancelPresence = null;
+      this.sendPresence();
+    });
+  }
+
+  private sendPresence(): void {
+    this.cancelPresence?.();
+    this.cancelPresence = null;
+    if (this.changed.size === 0) return;
+    this.lastPresenceAt = this.now();
+    const changes = this.presenceMessage([...this.changed]);
+    // A client changing alone doesn't need its own state back. (A removal
+    // does go back: told it's gone while it's still here, a browser says
+    // it's still here, as it does to y-protocols' own server.)
+    const lone = this.changed.size === 1 ? (this.changed.values().next().value as number) : null;
+    const only = lone !== null && this.presence.get(lone)?.json != null ? this.ownerOf(lone) : null;
+    this.changed.clear();
+    if (!changes) return;
+    this.stats.presenceBatches++;
+    let everyone: Uint8Array | null | undefined;
+    for (const [peer, member] of this.members) {
+      if (peer === only) continue;
+      if (member.missedPresence) {
+        // It missed a batch while backed up: send it everyone, not just
+        // what changed, and who left, so it drops their cursors.
+        everyone ??= this.presenceMessage("known");
+        if (everyone && peer.send(everyone, true)) member.missedPresence = false;
+      } else if (!peer.send(changes, true)) {
+        member.missedPresence = true;
+      }
+    }
+  }
+
+  private ownerOf(clientId: number): Peer | null {
+    for (const [peer, member] of this.members) if (member.clientId === clientId) return peer;
+    return null;
+  }
+
+  /**
+   * An awareness message with `clients`' states as their clients sent them
+   * (a removed client as null): everyone present for "present", and those
+   * who left recently too for "known". Null when there is nothing to send.
+   */
+  private presenceMessage(clients: readonly number[] | "present" | "known"): Uint8Array | null {
+    const ids =
+      clients === "present"
+        ? this.present()
+        : clients === "known"
+          ? [...this.presence.keys()]
+          : clients;
+    if (ids.length === 0) return null;
+    const entries = encoding.createEncoder();
+    encoding.writeVarUint(entries, ids.length);
+    for (const id of ids) {
+      const entry = this.presence.get(id);
+      encoding.writeVarUint(entries, id);
+      encoding.writeVarUint(entries, entry?.clock ?? 0);
+      encoding.writeVarString(entries, entry?.json ?? "null");
+    }
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, MessageType.Awareness);
+    encoding.writeVarUint8Array(encoder, encoding.toUint8Array(entries));
+    return encoding.toUint8Array(encoder);
+  }
 }

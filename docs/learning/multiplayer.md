@@ -38,6 +38,8 @@ Two details the fuzz test forced:
 
 The server checks presence a little: a connection speaks for one client id (the first one it names), and a state over 16 KB is dropped. It isn't authenticated; see [decision 0002](../decisions/0002-sharing.md).
 
+The server batches presence. Relaying each cursor move to everyone else costs N² messages a second for N people at 20 Hz: 200,000 a second for 100 people, which saturated a CPU core in the load test. Instead it collects what changed and sends it as one message at most once an interval, 5 ms per other person up to 50 ms, so the same 100 people cost 2,000 messages a second and 11% of a core. It keeps each state as the JSON text its browser sent and never re-encodes it. Edits get the same treatment on a shorter clock: updates handled in one turn of the event loop go out merged, as one message. Why, and the numbers: [decision 0017](../decisions/0017-server-batching.md).
+
 ## Drawing other people's cursors
 
 Cursors arrive at most 20 times a second, so drawn as received they jump every 50 ms. The engine eases each drawn cursor toward the last reported position instead: every frame it covers `1 - e^(-dt/60ms)` of the remaining distance. That is exponential smoothing, and it has a useful property: two frames of 8 ms move a cursor exactly as far as one frame of 16 ms, so it looks the same at any frame rate. The cost is about one update of lag. The engine keeps drawing frames only while some cursor is still more than a quarter pixel from its target, so an idle board still draws nothing.
@@ -46,7 +48,7 @@ Cursors arrive at most 20 times a second, so drawn as received they jump every 5
 
 A browser on a slow link can't receive as fast as the room sends. The server watches each connection's send buffer:
 
-- Above 256 KB, it skips presence messages to that browser. The next cursor update replaces a skipped one, so nothing is lost.
+- Above 256 KB, it skips presence messages to that browser. The next batch it can take holds everyone's presence, so nothing is lost.
 - Above 8 MB, it drops the connection. That browser catches up faster with a new handshake, which sends what it's missing once, than by receiving every intermediate change.
 
 Document changes are never skipped: skipping one would leave a gap the browser couldn't detect until its next handshake.

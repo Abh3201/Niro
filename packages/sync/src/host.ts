@@ -1,6 +1,8 @@
 import * as Y from "yjs";
+import { mergeMany, UpdateQueue } from "./merge";
 import { ReadOnlyReason } from "./protocol";
 import { Room } from "./room";
+import { defaultSchedule, type Schedule } from "./schedule";
 
 /**
  * Where boards are kept between sessions. The realtime server uses
@@ -38,8 +40,8 @@ export interface FlushInfo {
 
 export interface RoomHostOptions {
   storage: BoardStorage;
-  /** Timer, injectable so tests run in virtual time. Returns a cancel function. */
-  schedule?: (delayMs: number, fn: () => void) => () => void;
+  /** Timer, injectable so tests run in virtual time; rooms batch on it too. Returns a cancel function. */
+  schedule?: Schedule;
   now?: () => number;
   /** A write waits this long for more changes to batch with. Default 2 s. */
   flushDelayMs?: number;
@@ -67,8 +69,11 @@ interface Entry {
   ready: Promise<Room>;
   room: Room | null;
   /** Changes not written yet. */
-  pending: Uint8Array[];
+  pending: UpdateQueue;
   firstPendingAt: number | null;
+  /** When the next write is due, and the timer for it (which may be set to fire earlier). */
+  dueAt: number;
+  armedFor: number;
   cancelFlush: (() => void) | null;
   /** Storage writes run one at a time, in this chain. */
   writes: Promise<void>;
@@ -86,11 +91,6 @@ interface Entry {
   discarded: boolean;
 }
 
-const defaultSchedule = (delayMs: number, fn: () => void) => {
-  const timer = setTimeout(fn, delayMs);
-  return () => clearTimeout(timer);
-};
-
 /**
  * Keeps one `Room` per open board, loaded from storage when the first
  * person connects, and written back as people edit.
@@ -106,8 +106,13 @@ export class RoomHost {
   private readonly entries = new Map<string, Entry>();
   private closed = false;
   /** Totals from rooms already closed; open rooms keep their own. */
-  private readonly closedStats = { updatesApplied: 0, updatesRefused: 0 };
-  private readonly schedule: (delayMs: number, fn: () => void) => () => void;
+  private readonly closedStats: RoomStats = {
+    updatesApplied: 0,
+    updatesRefused: 0,
+    updateBatches: 0,
+    presenceBatches: 0,
+  };
+  private readonly schedule: Schedule;
   private readonly now: () => number;
   private readonly flushDelayMs: number;
   private readonly maxFlushDelayMs: number;
@@ -132,13 +137,10 @@ export class RoomHost {
     return rooms;
   }
 
-  /** Document updates applied and refused, across every room since the host started. */
-  get stats(): { updatesApplied: number; updatesRefused: number } {
+  /** Document updates applied and refused, and batches sent, across every room since the host started. */
+  get stats(): RoomStats {
     const totals = { ...this.closedStats };
-    for (const entry of this.entries.values()) {
-      totals.updatesApplied += entry.room?.stats.updatesApplied ?? 0;
-      totals.updatesRefused += entry.room?.stats.updatesRefused ?? 0;
-    }
+    for (const entry of this.entries.values()) if (entry.room) addStats(totals, entry.room.stats);
     return totals;
   }
 
@@ -160,7 +162,7 @@ export class RoomHost {
   /** Changes waiting to be written, across all rooms. */
   get unwritten(): number {
     let count = 0;
-    for (const entry of this.entries.values()) count += entry.pending.length;
+    for (const entry of this.entries.values()) count += entry.pending.size;
     return count;
   }
 
@@ -218,7 +220,7 @@ export class RoomHost {
     const entry = this.entries.get(boardId);
     if (!entry) return;
     entry.discarded = true;
-    entry.pending = [];
+    entry.pending = new UpdateQueue();
     this.drop(entry);
     await entry.writes;
   }
@@ -229,8 +231,10 @@ export class RoomHost {
       boardId,
       refs: 0,
       room: null,
-      pending: [],
+      pending: new UpdateQueue(),
       firstPendingAt: null,
+      dueAt: 0,
+      armedFor: 0,
       cancelFlush: null,
       writes: Promise.resolve(),
       appends: 0,
@@ -253,8 +257,8 @@ export class RoomHost {
       if (this.entries.get(entry.boardId) === entry) this.entries.delete(entry.boardId);
       throw error;
     }
-    const room = new Room();
-    if (updates.length > 0) Y.applyUpdate(room.doc, Y.mergeUpdates(updates), LOADED);
+    const room = new Room({ schedule: this.schedule, now: this.now });
+    if (updates.length > 0) Y.applyUpdate(room.doc, mergeMany(updates), LOADED);
     entry.room = room;
     entry.appends = updates.length;
     entry.bytes = updates.reduce((sum, update) => sum + update.length, 0);
@@ -274,8 +278,10 @@ export class RoomHost {
     if (this.closed) return;
     const now = this.now();
     entry.firstPendingAt ??= now;
-    const due = Math.min(this.flushDelayMs, entry.firstPendingAt + this.maxFlushDelayMs - now);
-    this.scheduleFlush(entry, Math.max(0, due));
+    this.scheduleFlush(
+      entry,
+      Math.min(now + this.flushDelayMs, entry.firstPendingAt + this.maxFlushDelayMs),
+    );
   }
 
   private checkLimits(entry: Entry): void {
@@ -310,11 +316,20 @@ export class RoomHost {
     entry.measureAbove = Math.max(this.maxDocumentBytes, bytes + this.maxDocumentBytes / 20);
   }
 
-  private scheduleFlush(entry: Entry, delayMs: number): void {
+  /**
+   * Writes at `dueAt`. A change during a drag moves the write later sixty
+   * times a second: rather than a new timer each time, the one running
+   * fires, finds the write not due yet, and waits the rest.
+   */
+  private scheduleFlush(entry: Entry, dueAt: number): void {
+    entry.dueAt = dueAt;
+    if (entry.cancelFlush && entry.armedFor <= dueAt) return;
     entry.cancelFlush?.();
-    entry.cancelFlush = this.schedule(delayMs, () => {
+    entry.armedFor = dueAt;
+    entry.cancelFlush = this.schedule(Math.max(0, dueAt - this.now()), () => {
       entry.cancelFlush = null;
-      void this.flush(entry);
+      if (this.now() < entry.dueAt) this.scheduleFlush(entry, entry.dueAt);
+      else void this.flush(entry);
     });
   }
 
@@ -327,9 +342,9 @@ export class RoomHost {
   /** One write. Never rejects: a failed write is kept and tried again later. */
   private async write(entry: Entry): Promise<void> {
     const room = entry.room;
-    const updates = entry.pending;
-    if (!room || updates.length === 0) return;
-    entry.pending = [];
+    if (!room) return;
+    const taken = entry.pending.take();
+    if (!taken) return;
     entry.firstPendingAt = null;
     entry.cancelFlush?.();
     entry.cancelFlush = null;
@@ -337,25 +352,22 @@ export class RoomHost {
     // A snapshot is taken from the room, so it also holds everything
     // applied since `pending` was taken: there is nothing in between.
     const compact = entry.appends + 1 >= this.compactAfter;
-    const data = compact ? Y.encodeStateAsUpdate(room.doc) : Y.mergeUpdates(updates);
+    const data = compact ? Y.encodeStateAsUpdate(room.doc) : taken.update;
     const started = this.now();
     try {
       if (compact) await this.options.storage.replace(entry.boardId, data);
       else await this.options.storage.append(entry.boardId, data);
     } catch (error) {
-      entry.pending.unshift(...updates);
+      entry.pending.restore(taken);
       entry.firstPendingAt ??= this.now();
       this.options.onError?.(error, entry.boardId);
-      if (!this.closed) this.scheduleFlush(entry, this.retryDelayMs);
+      if (!this.closed) this.scheduleFlush(entry, this.now() + this.retryDelayMs);
       return;
     }
     if (compact) {
       entry.appends = 0;
       // Exact again, plus whatever changed during the write.
-      this.measured(
-        entry,
-        data.length + entry.pending.reduce((sum, update) => sum + update.length, 0),
-      );
+      this.measured(entry, data.length + entry.pending.bytes);
     } else {
       entry.appends++;
     }
@@ -381,7 +393,7 @@ export class RoomHost {
     for (;;) {
       await this.flush(entry);
       if (!entry.closing) return; // someone came back
-      if (entry.pending.length === 0) break;
+      if (entry.pending.size === 0) break;
       await new Promise<void>((resolve) => this.schedule(this.retryDelayMs, resolve));
       if (!entry.closing) return;
     }
@@ -391,14 +403,17 @@ export class RoomHost {
   private drop(entry: Entry): void {
     entry.cancelFlush?.();
     entry.cancelFlush = null;
-    if (entry.room) {
-      this.closedStats.updatesApplied += entry.room.stats.updatesApplied;
-      this.closedStats.updatesRefused += entry.room.stats.updatesRefused;
-    }
+    if (entry.room) addStats(this.closedStats, entry.room.stats);
     entry.room?.destroy();
     entry.room = null;
     if (this.entries.get(entry.boardId) === entry) this.entries.delete(entry.boardId);
   }
+}
+
+type RoomStats = { -readonly [K in keyof Room["stats"]]: number };
+
+function addStats(totals: RoomStats, stats: Room["stats"]): void {
+  for (const key of Object.keys(totals) as (keyof RoomStats)[]) totals[key] += stats[key];
 }
 
 /** Boards kept in memory: for tests, and for development without Postgres. Lost on restart. */

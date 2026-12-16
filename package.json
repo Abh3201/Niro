@@ -15,7 +15,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "playwright test",
-    "bench": "playwright test -c apps/bench/playwright.config.ts"
+    "bench": "playwright test -c apps/bench/playwright.config.ts",
+    "bench:server": "pnpm --filter @niro/realtime bench"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
