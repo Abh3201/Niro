@@ -7,15 +7,17 @@ An open source, self-hostable whiteboard in the spirit of Miro, and a project fo
 | To | Do |
 |---|---|
 | Pick a tool | Toolbar on the left, or `V` select, `H` hand, `N` sticky note, `T` text, `R` rectangle, `O` ellipse, `L` line, `A` arrow, `P` pen, `F` frame |
-| Add a shape | Drag with a shape tool, or click for a default size. Shift keeps boxes square and lines at 15° steps |
+| Add a shape | Drag with a shape tool, or click for a default size. Shift keeps boxes square and lines at 15° steps. The shapes button under the ellipse has 16 outlines for diagrams: diamond, triangle, parallelogram, hexagon, star, cylinder, document, speech bubble, cloud and more |
 | Draw | The pen draws until you pick another tool. A pen that senses pressure draws thicker when pressed harder; with a mouse or a finger, the line thins as it speeds up |
-| Connect | Drag the arrow tool from one shape to another: the arrow stays attached to both as they move. Drag an arrow's end onto a shape to attach it, or off to let go. Moving an arrow on its own lets go of both shapes |
+| Connect | Drag the arrow tool from one shape to another: the arrow stays attached to both as they move. Drag an arrow's end onto a shape to attach it, or off to let go. Moving an arrow on its own lets go of both shapes. Select one note or shape and click a `+` beside it (or Ctrl/Cmd + an arrow key) to add a copy there, joined by an arrow, and write in it; drag a `+` to draw an arrow from the shape |
 | Write | Type on a new sticky note. Double-click a shape, or select it and press `Enter`, to edit its text; `Esc` or a click elsewhere finishes. The text tool, or a double-click on empty space, starts a text; drag with the tool to set its width. Text in shapes shrinks to fit |
 | Frame | Drag with the frame tool around shapes to put them in it; shapes dragged in or out join or leave it. Double-click the name above it to rename it. Drag a frame by its name or edge, or anywhere inside once selected |
 | Group | Ctrl/Cmd + `G` groups the selection, Ctrl/Cmd + Shift + `G` takes a group apart, or the buttons in the panel. A click picks the whole group; double-click to pick a shape inside it |
 | Select | Click, Shift + click to add or remove, drag a marquee on empty space (or inside a frame, to pick what's in it), Ctrl/Cmd + `A` for all |
 | Move, resize, rotate | Drag the shape, a handle, or the round handle above it. Shift locks the axis, the aspect ratio or 15° steps. Arrow keys nudge (Shift: 10px). Esc cancels a drag. A shape being moved snaps to other shapes' edges and centers, with a guide line; hold Alt to move freely |
-| Edit | Panel at the top: color, order, duplicate (Ctrl/Cmd + `D`), delete (`Delete`). `]` / `[` bring forward / send backward; with Shift, to the front / back |
+| Edit | Panel at the top: color, outline and fill (solid, light with an edge, or edge only) for shapes, order, duplicate (Ctrl/Cmd + `D`), delete (`Delete`). `]` / `[` bring forward / send backward; with Shift, to the front / back |
+| Align | Select two or more shapes and open the align menu in the panel at the top: line up their edges or centers, space three or more evenly, or tidy them into a grid. Or Alt + `A` / `D` / `W` / `S` (left, right, top, bottom), Alt + `H` / `V` (centers), Alt + Shift + `H` / `V` (space evenly), Alt + Shift + `T` (tidy) |
+| Start from a template | The templates button in the toolbar (or the button at the top of an empty board): kanban, retrospective, brainstorm, flowchart, mind map, SWOT, priority matrix, weekly planner, customer journey, lean canvas, org chart, roadmap, meeting notes. It goes where there's room, never over your shapes; Ctrl/Cmd + `Z` takes it out again |
 | Copy, paste | Ctrl/Cmd + `C`, `X`, `V`: shapes (with what's in them, arrows kept attached to copies) paste under the pointer, also into another board or tab, images included. Pasted text becomes a text shape |
 | Undo, redo | Ctrl/Cmd + `Z`, Ctrl/Cmd + Shift + `Z` or Ctrl + `Y`, or the buttons under the toolbar |
 | Pan | Scroll, two-finger trackpad scroll, space + drag, middle-button drag, the hand tool, or one finger on empty space on a touch screen |

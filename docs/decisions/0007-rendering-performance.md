@@ -42,3 +42,35 @@ Measured on the benchmark board (10,000 shapes; 1440 × 900 at 2× pixels; headl
 - **Flatbush** (static R-tree, faster to query): must be rebuilt whenever anything moves, which a drag does every frame.
 - **Scanning every shape's box without a tree**: fast enough for drawing (10,000 box checks should take well under a millisecond; not measured), but hit testing would still check every shape's exact outline under the pointer. The R-tree serves both.
 - **A hard frame-time gate in CI**: rejected for noise, above.
+
+## Addendum (December 2026): draw only what changed
+
+Two of the gaps above are closed: the shapes canvas is no longer drawn whole on every frame, and adding or removing a shape no longer rebuilds the tree.
+
+**The shapes layer keeps its last picture** (`packages/engine/src/shape-layer.ts`). Each frame it plans the least drawing that brings the canvas up to date:
+
+- **A pan** moves the last picture over and draws only the strips it uncovered. The camera's shift is rounded to whole device pixels, so the picture moves without resampling; it is then at most half a device pixel from the exact camera, which can't be seen.
+- **An edit** draws again only where changed shapes were and are. The scene records each shape's old and new drawn box whenever a shape is drawn differently (`Scene.takeDamage`), arrows and groups that follow it included. Those boxes are cleared, clipped to, and every shape overlapping them is drawn again in order.
+- **A zoom, a resize, a theme or font change**, or changes covering more than half the screen, draw everything, as before.
+- **Two canvases take turns.** Drawing a canvas onto itself makes the browser copy it aside first: 10.7 ms against 3.6 ms for copying into a second canvas (2880 × 1800, Chromium's software renderer). A pan draws the shown canvas, moved, into the hidden one and swaps them. The second canvas is only given its full size at the first pan.
+
+**The tree is changed in place** when a shape is added or removed and nothing names it as its parent, or when a shape changes order among its siblings: it's put into or taken out of its parent's children and the draw order, and only it and what depends on it are placed. A shape changing parent, a shape that others name as parent, or a batch of more than 256 changes still builds everything again.
+
+| Scenario (ms per frame, median) | Before | After |
+|---|---|---|
+| Pan at 100% | 6.3 | 4.5 |
+| Pan at 25% | 13.6 | 6.6 |
+| Pan fully zoomed out (5%) | 30.4 | 4.3 |
+| Zoom from 5% to 100% and back | 12.0 | 11.7 |
+| Move a note at 25% | 14.1 | 1.4 |
+| Add a note at 25% | 25.7 | 1.5 |
+
+How it's checked:
+
+- **Pixels.** The benchmark's second test pans and edits at random (moves, turns, colors, deletions, reorders, reactions, text, additions) at four zooms, then compares the canvas with drawing it all again. Two full drawings of the board a few pixels apart already differ slightly on edges and letters, because the browser maps points in single-precision floats and an edge or a letter landing near the middle of a pixel can round either way. So the test counts differences inside flat areas, where a missing or left-behind shape shows, and must find none. Breaking the old-box damage on purpose makes it find tens of thousands.
+- **Letters** are now placed by moving the context to them rather than passing their position: the context keeps its transform in doubles, while positions divided by a small font scale became large numbers rounded to floats, putting letters a pixel to either side depending on where the board was when drawn.
+- **The tree.** A property test makes random additions (into groups, frames, notes and shapes that can't hold others), deletions, reorders, changes of frame and pasted groups, and checks the scene ends up equal to one built from scratch.
+
+Tried and dropped: **stretching the last picture while a zoom gesture goes on** (as map apps do), drawing it sharp once the zoom rests. In software rendering, stretching a 2880 × 1800 picture cost more than drawing the shapes: the zoom row went from 12 to 24.7 ms with smoothing, 13.7 without. It may well pay off on a GPU, but nothing here can measure that, so it isn't in.
+
+What's still open: zooming draws every shape on every frame (the zoom row above); the copy of the picture on each pan is the floor for panning in software (about 3.6 ms here, far less with a GPU); and `drawnExtent` must still cover everything a shape draws, now for edits as well as culling: a shape drawn outside it would leave marks behind until the next full drawing.

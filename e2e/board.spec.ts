@@ -5,7 +5,8 @@ test("the home page opens a new board with full-screen canvas layers", async ({ 
   await openBoard(page);
   const firstBoard = page.url();
 
-  await expect(page.locator('[data-testid="board"] canvas')).toHaveCount(3);
+  // Background, shapes (two canvases taking turns, see shape-layer.ts) and overlay.
+  await expect(page.locator('[data-testid="board"] canvas')).toHaveCount(4);
   const viewport = page.viewportSize();
   const box = await shapesLayer(page).boundingBox();
   expect(box?.width).toBe(viewport?.width);

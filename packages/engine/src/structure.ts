@@ -2,6 +2,9 @@ import {
   type ColorName,
   DEFAULT_COLOR,
   defaultHead,
+  type Fill,
+  type Geo,
+  hasGeo,
   hasTextColor,
   indexesAbove,
   indexesBelow,
@@ -21,6 +24,7 @@ import {
   takesTextStyle,
 } from "@niro/doc";
 import { asDrawn, detachUnless } from "./arrows";
+import { geoOf } from "./geo";
 import { type Box, boxContainsBox, boxesIntersect, type Point, unionBoxes } from "./geometry";
 import { mergeTextStyles, shapeTextStyle, type TextStyle, type TextStylePatch } from "./rich-text";
 import type { Scene } from "./scene";
@@ -164,6 +168,26 @@ export function sharedLineStyle(scene: Scene, ids: Iterable<ShapeId>): LineStyle
     route: targets.every((s) => s.type === "arrow") ? common((s) => s.route ?? "straight") : null,
     routable: targets.every((s) => s.type === "arrow"),
   };
+}
+
+/** The outline and fill every selected rectangle and ellipse shares, per property (null where they differ). */
+export interface OutlineStyle {
+  readonly geo: Geo | null;
+  readonly fill: Fill | null;
+}
+
+/**
+ * The shared outline and fill of the selection, or null unless every shape
+ * a style change would touch is a rectangle or an ellipse.
+ */
+export function sharedOutlineStyle(scene: Scene, ids: Iterable<ShapeId>): OutlineStyle | null {
+  const targets = shapesOf(scene, styleTargets(scene, ids));
+  if (targets.length === 0 || !targets.every((s) => hasGeo(s.type))) return null;
+  const common = <T>(value: (s: Shape) => T): T | null => {
+    const first = value(targets[0] as Shape);
+    return targets.every((s) => value(s) === first) ? first : null;
+  };
+  return { geo: common(geoOf), fill: common((s) => s.fill ?? "solid") };
 }
 
 /** The shapes among `ids` (groups standing for what's in them) whose text formatting can change. */

@@ -3,6 +3,8 @@ import {
   COLORS,
   type ColorName,
   DASHES,
+  FILLS,
+  type Fill,
   FONTS,
   type FontName,
   type FontSize,
@@ -17,6 +19,7 @@ import {
   DARK_PALETTE,
   type Engine,
   FONT_FAMILIES,
+  GEO_NAMES,
   LIGHT_PALETTE,
   type Palette,
   type ReactionSummary,
@@ -25,15 +28,19 @@ import {
 import { type MouseEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
   AlignIcon,
+  ArrangeIcon,
   BringForwardIcon,
   BringToFrontIcon,
   DuplicateIcon,
+  FillIcon,
+  GeoIcon,
   GroupIcon,
   HeadSampleIcon,
   LockIcon,
   RouteSampleIcon,
   SendBackwardIcon,
   SendToBackIcon,
+  ShapesIcon,
   StrokeSampleIcon,
   TextFormatIcon,
   TrashIcon,
@@ -41,6 +48,8 @@ import {
   UnlockIcon,
   VerticalAlignIcon,
 } from "./icons";
+import { MenuButton } from "./MenuButton";
+import { ShapePicker } from "./ShapePicker";
 import { useDarkTheme } from "./theme";
 import { useEngineState } from "./useEngineState";
 
@@ -109,6 +118,8 @@ export function SelectionPanel({ engine }: { engine: Engine }) {
   const locked = useEngineState(engine, (s) => s.selectionLocked, false);
   const line = useEngineState(engine, (s) => s.selectionLine, null);
   const text = useEngineState(engine, (s) => s.selectionText, null);
+  const outline = useEngineState(engine, (s) => s.selectionOutline, null);
+  const arrangeable = useEngineState(engine, (s) => s.arrangeable, 0);
   // Swatches show each color the way the board draws it in this theme.
   const palette = useDarkTheme() ? DARK_PALETTE : LIGHT_PALETTE;
   const hasText = text !== null && selection.length > 0 && !readOnly && !locked;
@@ -186,6 +197,45 @@ export function SelectionPanel({ engine }: { engine: Engine }) {
             />
           ))}
         </fieldset>
+        {outline && (
+          <>
+            <span className="divider" />
+            <MenuButton
+              label={`Shape: ${outline.geo ? GEO_NAMES[outline.geo] : "mixed"}`}
+              title="Change the shape"
+              icon={outline.geo ? <GeoIcon geo={outline.geo} /> : <ShapesIcon />}
+              testId="outline-menu"
+              side="below"
+            >
+              {(close) => (
+                <ShapePicker
+                  selected={outline.geo}
+                  testPrefix="outline"
+                  onPick={(geo) => {
+                    engine.setOutlineStyle({ geo });
+                    close();
+                  }}
+                />
+              )}
+            </MenuButton>
+            <fieldset className="swatches">
+              <legend className="visually-hidden">Fill</legend>
+              {FILLS.map((fill: Fill) => (
+                <button
+                  key={fill}
+                  type="button"
+                  aria-pressed={outline.fill === fill}
+                  aria-label={FILL_LABELS[fill]}
+                  title={FILL_LABELS[fill]}
+                  data-testid={`fill-${fill}`}
+                  onClick={() => engine.setOutlineStyle({ fill })}
+                >
+                  <FillIcon fill={fill} />
+                </button>
+              ))}
+            </fieldset>
+          </>
+        )}
         {text && (
           <>
             <span className="divider" />
@@ -244,6 +294,40 @@ export function SelectionPanel({ engine }: { engine: Engine }) {
         >
           <SendToBackIcon />
         </button>
+        {arrangeable >= 2 && (
+          <MenuButton
+            label="Align and arrange"
+            title="Align, space evenly, or tidy into a grid"
+            icon={<ArrangeIcon action="left" />}
+            testId="arrange-menu"
+            side="below"
+          >
+            {(close) => (
+              <fieldset className="shape-picker arrange-picker">
+                <legend className="visually-hidden">Align and arrange</legend>
+                {ARRANGE_ACTIONS.map(({ action, label, keys }) => (
+                  <button
+                    key={action}
+                    type="button"
+                    aria-label={label}
+                    title={`${label} (${keys})`}
+                    data-testid={`arrange-${action}`}
+                    disabled={(action === "horizontal" || action === "vertical") && arrangeable < 3}
+                    onClick={() => {
+                      if (action === "tidy") engine.tidySelection();
+                      else if (action === "horizontal" || action === "vertical")
+                        engine.distributeSelection(action);
+                      else engine.alignSelection(action);
+                      close();
+                    }}
+                  >
+                    <ArrangeIcon action={action} />
+                  </button>
+                ))}
+              </fieldset>
+            )}
+          </MenuButton>
+        )}
         {(canGroup || canUngroup) && <span className="divider" />}
         {canGroup && (
           <button
@@ -370,6 +454,24 @@ export function SelectionPanel({ engine }: { engine: Engine }) {
     </>
   );
 }
+
+const ARRANGE_ACTIONS = [
+  { action: "left", label: "Align left", keys: "Alt A" },
+  { action: "center", label: "Align centers across", keys: "Alt H" },
+  { action: "right", label: "Align right", keys: "Alt D" },
+  { action: "top", label: "Align top", keys: "Alt W" },
+  { action: "middle", label: "Align middles", keys: "Alt V" },
+  { action: "bottom", label: "Align bottom", keys: "Alt S" },
+  { action: "horizontal", label: "Space evenly across", keys: "Alt Shift H" },
+  { action: "vertical", label: "Space evenly down", keys: "Alt Shift V" },
+  { action: "tidy", label: "Tidy into a grid", keys: "Alt Shift T" },
+] as const;
+
+const FILL_LABELS: Record<Fill, string> = {
+  solid: "Fill: solid",
+  light: "Fill: light, with an edge",
+  none: "No fill, edge only",
+};
 
 const FONT_LABELS: Record<FontName, string> = {
   sans: "Sans",

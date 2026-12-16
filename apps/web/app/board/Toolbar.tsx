@@ -1,9 +1,10 @@
 import type { Engine, ToolName } from "@niro/engine";
-import { type ReactNode, useRef } from "react";
+import { Fragment, type ReactNode, useRef } from "react";
 import {
   ArrowIcon,
   EllipseIcon,
   FrameIcon,
+  GeoIcon,
   HandIcon,
   ImageIcon,
   LaserIcon,
@@ -12,10 +13,14 @@ import {
   RectangleIcon,
   RedoIcon,
   SelectIcon,
+  ShapesIcon,
   StickyIcon,
+  TemplatesIcon,
   TextIcon,
   UndoIcon,
 } from "./icons";
+import { MenuButton } from "./MenuButton";
+import { ShapePicker } from "./ShapePicker";
 import { useEngineState } from "./useEngineState";
 
 const TOOLS: ReadonlyArray<{ tool: ToolName; label: string; key: string; icon: ReactNode }> = [
@@ -39,10 +44,12 @@ const VIEW_TOOLS: readonly ToolName[] = ["select", "hand", "laser"];
 export function Toolbar({
   engine,
   onImage,
+  onTemplates,
   comments,
 }: {
   engine: Engine;
   onImage(file: File): void;
+  onTemplates(): void;
   comments: ReactNode;
 }) {
   const fileInput = useRef<HTMLInputElement>(null);
@@ -50,23 +57,52 @@ export function Toolbar({
   const readOnly = useEngineState(engine, (s) => s.readOnly, false);
   const canUndo = useEngineState(engine, (s) => s.canUndo, false);
   const canRedo = useEngineState(engine, (s) => s.canRedo, false);
+  const geo = useEngineState(engine, (s) => s.shapeGeo, "rectangle");
+  /** The rectangle tool drawing another outline: the shapes button is the one pressed. */
+  const otherGeo = active === "rectangle" && geo !== "rectangle";
 
   return (
     <div className="toolbar">
       <div className="panel tools" role="toolbar" aria-label="Tools" aria-orientation="vertical">
         {TOOLS.filter(({ tool }) => !readOnly || VIEW_TOOLS.includes(tool)).map(
           ({ tool, label, key, icon }) => (
-            <button
-              key={tool}
-              type="button"
-              aria-label={label}
-              aria-pressed={active === tool}
-              title={`${label} (${key})`}
-              data-testid={`tool-${tool}`}
-              onClick={() => engine.setTool(tool)}
-            >
-              {icon}
-            </button>
+            <Fragment key={tool}>
+              <button
+                type="button"
+                aria-label={label}
+                aria-pressed={active === tool && !(tool === "rectangle" && otherGeo)}
+                title={`${label} (${key})`}
+                data-testid={`tool-${tool}`}
+                onClick={() =>
+                  tool === "rectangle" ? engine.setShapeGeo("rectangle") : engine.setTool(tool)
+                }
+              >
+                {icon}
+              </button>
+              {tool === "ellipse" && (
+                <MenuButton
+                  label="More shapes"
+                  title="More shapes: diamond, triangle, cylinder, star and more"
+                  icon={otherGeo ? <GeoIcon geo={geo} /> : <ShapesIcon />}
+                  testId="tool-shapes"
+                  active={otherGeo}
+                  side="right"
+                >
+                  {(close) => (
+                    <ShapePicker
+                      selected={
+                        active === "rectangle" ? geo : active === "ellipse" ? "ellipse" : null
+                      }
+                      testPrefix="pick-shape"
+                      onPick={(picked) => {
+                        engine.setShapeGeo(picked);
+                        close();
+                      }}
+                    />
+                  )}
+                </MenuButton>
+              )}
+            </Fragment>
           ),
         )}
         {!readOnly && (
@@ -92,6 +128,15 @@ export function Toolbar({
                 if (file) onImage(file);
               }}
             />
+            <button
+              type="button"
+              aria-label="Templates"
+              title="Templates: kanban, retrospective, flowchart and more"
+              data-testid="templates"
+              onClick={onTemplates}
+            >
+              <TemplatesIcon />
+            </button>
           </>
         )}
         {comments}

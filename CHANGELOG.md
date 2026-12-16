@@ -11,6 +11,7 @@ The first release: a whiteboard you can run yourself and share by link.
 - Sticky notes, rectangles, ellipses, lines, arrows, pen strokes and text. Select, move, resize, rotate, recolor, reorder, duplicate and delete, with undo and redo.
 - Text in every box shape, edited in place; text in shapes shrinks to fit.
 - Arrows stay attached to the shapes they connect.
+- Quick connect: a `+` beside each side of the selected note or shape adds a copy of it there (same size and style, no text), joined by an arrow, ready to write in; Ctrl/⌘ + an arrow key does the same, and more on the same side line up beside the first. Dragging a `+` draws an arrow from the shape.
 - A pen that follows pressure, and ignores the palm resting on a tablet.
 - Groups, and frames that hold and clip their contents.
 - Images: add one with the toolbar button, by pasting, or by dropping a file on the board. Files are kept by the realtime server, not in the board.
@@ -28,6 +29,9 @@ The first release: a whiteboard you can run yourself and share by link.
 - Elbow arrows: switch an arrow to an elbow in the selection panel and it runs in right angles around the shapes it joins, following them as they move. Boards use schema 8.
 - Version history: save a named version of the board, or let Niro save one every half hour of editing; look at any of them and restore one. Restoring is a normal change everyone receives, and Ctrl+Z undoes it. Up to 30 versions and 25 MB per board (`NIRO_MAX_VERSIONS`, `NIRO_MAX_BOARD_VERSIONS_MB`).
 - Comments: press `C` (or use the comments button in the toolbar, which also lists them), click where it goes (on a shape, the pin follows it), and write. Others reply, resolve or delete the thread; a ring shows threads with something new. People with a view link can read them but not write.
+- More shapes for diagrams: the shapes button in the toolbar adds a rounded rectangle, diamond, triangle, parallelogram, trapezoid, hexagon, octagon, star, cylinder, document, speech bubble, cloud, block arrow and cross. Text sits inside each outline, and arrows end on its edge. Any rectangle or ellipse can be switched to another outline, and filled solid, light with an edge, or not at all, from the selection panel. Boards use schema 11.
+- Align and arrange: line the selected shapes up by their edges or centers, space them evenly across or down, or tidy them into a grid, from a menu in the selection panel or with Alt keys (as in Figma). Groups move as one, and attached arrows follow.
+- Templates: kanban, retrospective, brainstorm, flowchart, mind map, SWOT, priority matrix, weekly planner, customer journey, lean canvas, org chart, roadmap and meeting notes, from the templates button in the toolbar or the button on an empty board. A template goes in the middle of the screen when there's room, else beside what's on the board, as one undo step, and is all ordinary shapes to change.
 - Emoji reactions on any shape, shown under it for everyone.
 - Pan and zoom with a mouse, a trackpad or touch.
 - Export the selection or the whole board as PNG or SVG.
@@ -56,5 +60,4 @@ The first release: a whiteboard you can run yourself and share by link.
 
 - One realtime server per database; it doesn't scale out yet.
 - A single link can't be revoked; changing `NIRO_SECRET` revokes them all.
-- No templates yet.
 - Accounts can't remove one person's access to a board yet.

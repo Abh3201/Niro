@@ -1,6 +1,7 @@
 import { type ColorName, defaultHead, isLinear, type Shape } from "@niro/doc";
 import { linePoints } from "./elbow";
 import { PEN_SIZE } from "./freehand";
+import { geoOf, geoPath, tracePath } from "./geo";
 import { type Box, boxFromPoints, type Point, rotateAround, unionBoxes } from "./geometry";
 import { reactionsExtent } from "./reactions";
 import { shapeCenter, shapeExtent } from "./shapes";
@@ -75,6 +76,10 @@ export const DARK_PALETTE: Palette = {
 import { HEAD_WIDTHS, lineWidthOf } from "./line-style";
 
 const STICKY_SHADOW = "rgba(0, 0, 0, 0.14)";
+/** Width of the edge of a shape filled light or not at all, in world units. */
+export const BORDER_WIDTH = 2;
+/** How strongly a solid shape's inner lines (a cylinder's rim) show, over its fill. */
+const DETAIL_ALPHA = 0.35;
 /** Text smaller than this on screen, in CSS pixels, is drawn as bars: unreadable anyway, and much cheaper. */
 const GREEK_BELOW_PX = 4;
 
@@ -100,8 +105,11 @@ function shapeBoxExtent(shape: Shape, layout?: TextLayout): Box {
       : shape.type === "sticky"
         ? // The shadow.
           Math.min(shape.w, shape.h) * 0.04
-        : // A frame's 1-unit edge, and anti-aliasing.
-          1;
+        : (shape.fill ?? "solid") !== "solid"
+          ? // Half an edge (round joins never reach further), and anti-aliasing.
+            BORDER_WIDTH / 2 + 1
+          : // A frame's 1-unit edge, and anti-aliasing.
+            1;
   const padded = {
     minX: box.minX - pad,
     minY: box.minY - pad,
@@ -177,14 +185,8 @@ export function drawShape(
   const top = cy - h / 2;
   switch (shape.type) {
     case "rectangle":
-      ctx.fillStyle = palette.solid[shape.color];
-      ctx.fillRect(left, top, w, h);
-      break;
     case "ellipse":
-      ctx.fillStyle = palette.solid[shape.color];
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, w / 2, h / 2, 0, 0, Math.PI * 2);
-      ctx.fill();
+      drawOutlined(ctx, shape, palette, cx, cy);
       break;
     case "sticky": {
       if (Math.min(w, h) * zoom >= SHADOW_ABOVE_PX) {
@@ -234,6 +236,56 @@ export function drawShape(
   if (text && largestSize(text.layout) * zoom >= HIDE_TEXT_BELOW_PX)
     drawText(ctx, shape, text, palette, cx, cy);
   if (turned) ctx.restore();
+}
+
+/**
+ * A rectangle or an ellipse, in its outline (`geo`) and fill style:
+ * filled in its color, or in a light tint of it with an edge in the color,
+ * or edged only. Plain solid rectangles and ellipses, nearly all of a big
+ * board, take the quickest way.
+ */
+function drawOutlined(
+  ctx: CanvasRenderingContext2D,
+  shape: Shape,
+  palette: Palette,
+  cx: number,
+  cy: number,
+): void {
+  const { w, h } = shape;
+  const geo = geoOf(shape);
+  const fill = shape.fill ?? "solid";
+  const color = palette.solid[shape.color];
+  if (fill === "solid" && geo === "rectangle") {
+    ctx.fillStyle = color;
+    ctx.fillRect(cx - w / 2, cy - h / 2, w, h);
+    return;
+  }
+  const path = geo === "rectangle" || geo === "ellipse" ? null : geoPath(geo, w, h);
+  ctx.beginPath();
+  if (path) tracePath(ctx, path.outline, cx, cy);
+  else if (geo === "ellipse") ctx.ellipse(cx, cy, w / 2, h / 2, 0, 0, Math.PI * 2);
+  else ctx.rect(cx - w / 2, cy - h / 2, w, h);
+  if (fill !== "none") {
+    ctx.fillStyle = fill === "solid" ? color : palette.paper[shape.color];
+    ctx.fill();
+  }
+  if (fill !== "solid") {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = BORDER_WIDTH;
+    ctx.lineJoin = "round";
+    ctx.stroke();
+  }
+  if (!path || path.details.length === 0) return;
+  ctx.beginPath();
+  tracePath(ctx, path.details, cx, cy);
+  // On a solid fill, in whichever of dark or white reads on it, faintly.
+  if (fill === "solid") {
+    ctx.strokeStyle = inkColor(shape, palette);
+    ctx.globalAlpha = DETAIL_ALPHA;
+  }
+  ctx.lineWidth = BORDER_WIDTH;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
 }
 
 /** A line, or an arrow: dashed or not, with a filled head at either end or both, along a straight or elbowed path. */
@@ -358,21 +410,24 @@ function drawText(
       // Set at the size it was measured at and scaled down, so each piece
       // is as wide as `measure` said (see text.ts). `maxWidth` squeezes
       // one that still comes out wider, rather than letting it run on.
-      // Scaling back after is cheaper than save and restore, which add up
-      // when thousands of notes are on screen.
+      // Moving and scaling back after is cheaper than save and restore,
+      // which add up when thousands of notes are on screen.
+      // The move goes into the transform, which the browser keeps in
+      // doubles, rather than into the point, which it maps in floats:
+      // board coordinates divided by a small scale are big numbers, and
+      // their rounding put letters a pixel to one side or the other
+      // depending on where the board was when they were drawn.
       const k = style.size / MEASURE_SIZE;
+      const px = start + piece.x;
+      ctx.translate(px, base);
       ctx.scale(k, k);
       if (font !== style.font) {
         ctx.font = style.font;
         font = style.font;
       }
-      ctx.fillText(
-        shown,
-        (start + piece.x) / k,
-        base / k,
-        (piece.width + (i === last ? slack : 0)) / k,
-      );
+      ctx.fillText(shown, 0, 0, (piece.width + (i === last ? slack : 0)) / k);
       ctx.scale(1 / k, 1 / k);
+      ctx.translate(-px, -base);
       // Lines under or through the letters, at about where browsers draw
       // them for most fonts.
       if (!style.underline && !style.strike) return;

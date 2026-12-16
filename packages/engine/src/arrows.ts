@@ -1,5 +1,6 @@
 import { isLinear, type Shape, type ShapeId, type ShapePatch } from "@niro/doc";
 import { type RouteEnd, routeElbow, setLinePath } from "./elbow";
+import { geoOf, geoPolygon, rayExit } from "./geo";
 import type { Point } from "./geometry";
 import { shapeBounds, shapeCenter } from "./shapes";
 
@@ -24,8 +25,10 @@ export function canAttachTo(shape: Shape): boolean {
 }
 
 /**
- * How far from a shape's center, along the unit vector `d`, its outline is.
- * Freehand strokes and text count as their boxes.
+ * How far from a shape's center, along the unit vector `d`, its outline is:
+ * its box's, its ellipse's, or for other outlines (a diamond, a star) where
+ * the ray from the center leaves it. Freehand strokes and text count as
+ * their boxes.
  */
 export function outlineDistance(shape: Shape, d: Point): number {
   const cos = Math.cos(shape.rotation);
@@ -35,7 +38,12 @@ export function outlineDistance(shape: Shape, d: Point): number {
   const y = -d.x * sin + d.y * cos;
   const hw = shape.w / 2;
   const hh = shape.h / 2;
-  if (shape.type === "ellipse") return 1 / Math.hypot(x / hw, y / hh);
+  const geo = geoOf(shape);
+  if (geo === "ellipse") return 1 / Math.hypot(x / hw, y / hh);
+  if (geo !== "rectangle") {
+    const exit = rayExit(geoPolygon(geo, shape.w, shape.h), { x, y });
+    if (exit !== null) return exit;
+  }
   return Math.min(x === 0 ? Infinity : hw / Math.abs(x), y === 0 ? Infinity : hh / Math.abs(y));
 }
 

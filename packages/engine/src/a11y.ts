@@ -1,4 +1,5 @@
-import { REACTION_NAMES, type Shape, type ShapeId, type ShapeType } from "@niro/doc";
+import { hasGeo, REACTION_NAMES, type Shape, type ShapeId, type ShapeType } from "@niro/doc";
+import { GEO_NAMES, geoOf } from "./geo";
 import type { Scene } from "./scene";
 import { shapeBounds } from "./shapes";
 
@@ -43,7 +44,8 @@ export function describeShape(scene: Scene, id: ShapeId): string {
       ? ""
       : `, ${shape.color}`;
   const locked = shape.locked ? ", locked" : "";
-  return `${NAMES[shape.type]}${color}${locked}${excerpt ? `: ${excerpt}` : ""}${describeReactions(shape)}`;
+  const name = hasGeo(shape.type) ? GEO_NAMES[geoOf(shape)] : NAMES[shape.type];
+  return `${name}${color}${locked}${excerpt ? `: ${excerpt}` : ""}${describeReactions(shape)}`;
 }
 
 /** ", 3 reactions", or nothing. */
@@ -138,7 +140,9 @@ export class ShapeList {
     // application, which the board is.
     if (container.parentElement) container.after(this.element);
     else container.append(this.element);
-    this.write();
+    // Written a moment after the board opens, not before its first frame:
+    // on a big board, describing every shape takes a while.
+    this.changed();
   }
 
   /** Notes that the board changed. */

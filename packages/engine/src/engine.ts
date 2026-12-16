@@ -2,7 +2,10 @@ import {
   type ColorName,
   DEFAULT_COLOR,
   type DocStore,
+  type Fill,
   formatRuns,
+  type Geo,
+  hasGeo,
   holdsText,
   isLinear,
   type LineDash,
@@ -16,6 +19,16 @@ import {
   type ShapeId,
 } from "@niro/doc";
 import { describeShape, nextInReadingOrder, ShapeList } from "./a11y";
+import {
+  type AlignEdge,
+  alignMoves,
+  arrangeUnits,
+  type DistributeAxis,
+  distributeMoves,
+  type Move,
+  tidyMoves,
+  type Unit,
+} from "./align";
 import { asDrawn, detachUnless } from "./arrows";
 import { transact } from "./board-tx";
 import {
@@ -33,7 +46,8 @@ import { exportPng, exportSvg } from "./export";
 import type { View } from "./follow";
 import { easeCamera, followCamera } from "./follow";
 import { StrokePaths, strokeOutline, traceOutline } from "./freehand";
-import type { Box, Point, Viewport } from "./geometry";
+import { geoOf, geoPolygon } from "./geo";
+import { type Box, type Point, unionBoxes, type Viewport } from "./geometry";
 import { drawGrid } from "./grid";
 import { ImageCache, type ImageLoader } from "./images";
 import { InputController } from "./input";
@@ -44,12 +58,21 @@ import { type Overview, overviewOf } from "./overview";
 import { paintShapes } from "./paint";
 import { type RemotePeer, SmoothedCursors } from "./presence";
 import { presentationOrder, slideView } from "./presentation";
+import {
+  CONNECT_HANDLE_RADIUS,
+  canQuickConnect,
+  connectedPair,
+  connectHandles,
+  type Side,
+} from "./quick-connect";
 import { DARK_PALETTE, drawnExtent, LIGHT_PALETTE, type Palette } from "./render";
 import { clearedBy, isEmptyPatch, type TextStyle, type TextStylePatch } from "./rich-text";
 import { Scene } from "./scene";
 import { searchShapes } from "./search";
 import { HANDLE_SIZE, placeHandles } from "./selection";
+import { layerView, ShapesLayer } from "./shape-layer";
 import { shapeBounds, shapeCenter, shapeOutline } from "./shapes";
+import { staticDoc } from "./static-doc";
 import {
   duplicate,
   group,
@@ -58,13 +81,16 @@ import {
   type LineStyle,
   movers,
   noteAt,
+  type OutlineStyle,
   outermost,
+  placeNew,
   placeOnNote,
   remove,
   reorder,
   reparentOnMove,
   sharedColor,
   sharedLineStyle,
+  sharedOutlineStyle,
   sharedTextStyle,
   styleTargets,
   textStylePatch,
@@ -106,12 +132,25 @@ export interface EngineState {
    */
   readonly selectionLine: LineStyle | null;
   /**
+   * The outline and fill the selection shares, per property (null where it
+   * differs), or null unless every selected shape is a rectangle or an ellipse.
+   */
+  readonly selectionOutline: OutlineStyle | null;
+  /** The outline the rectangle tool draws: a rectangle, a diamond, a cylinder and so on. */
+  readonly shapeGeo: Geo;
+  /**
    * The text formatting the selection shares, per property (null where it
    * differs), or null unless every selected shape's text can be formatted.
    */
   readonly selectionText: TextStyle | null;
   /** Two or more shapes are selected, so they can be grouped. */
   readonly canGroup: boolean;
+  /**
+   * How many selected shapes aligning would move (a group counts once;
+   * locked shapes and attached arrows don't): two to align or tidy, three
+   * to space evenly.
+   */
+  readonly arrangeable: number;
   /** A group is selected, so it can be taken apart. */
   readonly canUngroup: boolean;
   readonly shapeCount: number;
@@ -224,6 +263,17 @@ export interface Engine {
     route?: LineRoute;
   }): void;
   /**
+   * Picks the shape tool, drawing `geo`: the ellipse tool for an ellipse,
+   * otherwise the rectangle tool with that outline. New shapes keep it
+   * until another is picked.
+   */
+  setShapeGeo(geo: Geo): void;
+  /**
+   * Changes the outline or fill of the selected rectangles and ellipses.
+   * Other shapes are left alone. New shapes take the fill chosen last.
+   */
+  setOutlineStyle(style: { geo?: Geo; fill?: Fill }): void;
+  /**
    * Formats the text of the selected shapes, all of each one's text: font,
    * size, bold and so on. Shapes whose text can't be formatted are left alone.
    */
@@ -231,6 +281,12 @@ export interface Engine {
   /** Turns bold, italic, underline or strikethrough on for the selection, or off when all of it has it. */
   toggleTextStyle(style: "bold" | "italic" | "underline" | "strike"): void;
   reorderSelection(direction: ReorderDirection): void;
+  /** Lines the selected shapes' edges or centers up with the outermost ones'. */
+  alignSelection(edge: AlignEdge): void;
+  /** Spaces the selected shapes evenly across or down, the outermost two staying put. */
+  distributeSelection(axis: DistributeAxis): void;
+  /** Tidies the selected shapes into a grid, in reading order. */
+  tidySelection(): void;
   /** Puts the selected shapes in a group, and selects it. */
   groupSelection(): void;
   /** Takes the selected groups apart, and selects what was in them. */
@@ -251,6 +307,22 @@ export interface Engine {
   paste(shapes: readonly Shape[], asset?: (id: string) => string): void;
   /** Adds a text shape holding `text`, under the pointer or in the middle of the screen, and selects it. */
   pasteText(text: string): void;
+  /**
+   * Adds a template's shapes (from `TEMPLATES`) as one undo step: in the
+   * middle of the screen when there's room, else to the right of
+   * everything on the board, never over what's there. Selects them and
+   * glides the view to show them.
+   */
+  insertTemplate(shapes: readonly Shape[]): void;
+  /**
+   * Quick connect: adds a copy of the one selected note or shape (same
+   * size and style, no text) beside its `side`, joined to it by an arrow,
+   * as one undo step, and starts editing the copy's text. Does nothing
+   * unless one unlocked note, rectangle or ellipse is selected.
+   */
+  connectSelection(side: Side): void;
+  /** A picture of a template's shapes, as an SVG document, drawn like an export. */
+  templatePreview(shapes: readonly Shape[]): string | null;
   /**
    * Adds an image from a stored file, `size` pixels big at most (it's made
    * smaller to fit on screen), centered on `at` (a point in the container,
@@ -342,8 +414,19 @@ const FRAME_PLACEHOLDER = "Frame";
 /** Distance a duplicate is offset from the original, and arrow-key nudges, in world units. */
 const DUPLICATE_OFFSET = 24;
 const NUDGE = { small: 1, large: 10 };
+/** Ctrl/⌘ + these add a joined copy of the selected shape on that side. */
+const CONNECT_KEYS: Record<string, Side> = {
+  ArrowUp: "top",
+  ArrowRight: "right",
+  ArrowDown: "bottom",
+  ArrowLeft: "left",
+};
 /** How much of the screen a revealed shape fills at most, across or down. */
 const REVEAL_SHARE = 0.6;
+/** Space kept between a template and what's already on the board, in board units. */
+const TEMPLATE_GAP = 160;
+/** How much of the screen a new template fills at most, across or down. */
+const TEMPLATE_SHARE = 0.85;
 /** How far from a shape, in screen pixels, still counts as on it for `shapeAt`. */
 const SHAPE_AT_TOLERANCE = 4;
 /** A revealed shape is shown at least this big, so its text can be read, unless it is bigger than the screen allows. */
@@ -357,6 +440,16 @@ const NOTE_IMAGE_SHARE = 0.9;
 
 /** The tools that work on a board that can't be edited. */
 const VIEW_TOOLS: ReadonlySet<ToolName> = new Set(["select", "hand", "laser"]);
+
+/** Alt + these line the selection up (by key position, which Alt doesn't change on a Mac). */
+const ALIGN_KEYS: Readonly<Record<string, AlignEdge>> = {
+  KeyA: "left",
+  KeyD: "right",
+  KeyW: "top",
+  KeyS: "bottom",
+  KeyH: "center",
+  KeyV: "middle",
+};
 
 const TOOL_KEYS: Readonly<Record<string, ToolName>> = {
   v: "select",
@@ -394,7 +487,8 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
   if (!container.hasAttribute("aria-label")) container.setAttribute("aria-label", "Board");
 
   const background = new Layer(container, "background");
-  const shapes = new Layer(container, "shapes");
+  // Redraws everything when its canvas comes back from losing its memory.
+  const shapes = new ShapesLayer(container, () => redrawAll());
   const overlay = new Layer(container, "overlay");
   const layers = [background, shapes, overlay];
 
@@ -410,13 +504,12 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
   };
   // Text in a sticky note, box or ellipse shrinks to fit inside it; only a
   // text shape's text and a frame's name can reach past the outline.
-  const scene = new Scene(doc, {
-    extent: (shape) =>
-      drawnExtent(
-        shape,
-        shape.type === "text" || shape.type === "frame" ? textLayout(shape) : undefined,
-      ),
-  });
+  const sceneExtent = (shape: Shape) =>
+    drawnExtent(
+      shape,
+      shape.type === "text" || shape.type === "frame" ? textLayout(shape) : undefined,
+    );
+  const scene = new Scene(doc, { extent: sceneExtent });
   let state: EngineState = {
     camera: options.camera ?? { x: 0, y: 0, zoom: 1 },
     viewport: { width: 0, height: 0 },
@@ -425,8 +518,11 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     selectionColor: null,
     selectionLocked: false,
     selectionLine: null,
+    selectionOutline: null,
+    shapeGeo: "rectangle",
     selectionText: null,
     canGroup: false,
+    arrangeable: 0,
     canUngroup: false,
     shapeCount: scene.size,
     canUndo: doc.canUndo(),
@@ -451,6 +547,8 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
   let peers: readonly RemotePeer[] = [];
   /** How new arrows are routed: the last choice made, for this session. */
   let arrowRoute: LineRoute = "straight";
+  /** How new rectangles and ellipses are filled: the last choice made, for this session. */
+  let shapeFill: Fill = "solid";
   /** The minimap's view of the board; null once something changed. */
   let overviewCache: Overview | null = null;
   /** Search results outlined on the board. */
@@ -471,11 +569,18 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     frame ??= requestAnimationFrame(render);
   };
 
-  const markDirty = (...dirty: Layer[]) => {
+  const markDirty = (...dirty: { dirty: boolean }[]) => {
     for (const layer of dirty) layer.dirty = true;
     schedule();
   };
   const markAllDirty = () => markDirty(...layers);
+  /** Draws every shape again next frame: something besides the board changed how they look. */
+  const redrawAll = () => {
+    shapes.invalidate();
+    markAllDirty();
+  };
+  /** The shape whose text the editor showed (so the canvas didn't) when the layer was last drawn. */
+  let paintedEditing: ShapeId | null = null;
 
   /** Tells `onPointerMove` where the pointer is on the board, when that changed. */
   const reportPointer = () => {
@@ -551,9 +656,11 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     selectionColor: sharedColor(scene, ids),
     selectionLocked: hasLocked(scene, ids),
     selectionLine: sharedLineStyle(scene, ids),
+    selectionOutline: sharedOutlineStyle(scene, ids),
     // While typing, the formatting where the caret is.
     selectionText: editingStyle() ?? sharedTextStyle(scene, ids),
     canGroup: outermost(scene, ids).length >= 2,
+    arrangeable: hasLocked(scene, ids) ? 0 : arrangeUnits(scene, ids).length,
     canUngroup: ids.some((id) => scene.get(id)?.type === "group"),
     selectionLabel: ids.length === 1 ? describeShape(scene, ids[0] as ShapeId) : "",
     selectionReactions: summarizeReactions(ids),
@@ -583,7 +690,10 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     markDirty(overlay);
   };
 
-  const images = new ImageCache(options.loadImage, () => markDirty(shapes));
+  const images = new ImageCache(options.loadImage, () => {
+    shapes.invalidate();
+    markDirty(shapes);
+  });
   const imageOf = (shape: Shape) => images.get(shape.asset);
 
   const selectedShapes = (): Shape[] =>
@@ -620,7 +730,7 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     layouts.clear();
     scene.remeasure();
     editor.update();
-    markAllDirty();
+    redrawAll();
   };
   document.fonts?.addEventListener("loadingdone", fontsLoaded);
   // Canvas text doesn't make a browser fetch a font the page serves: ask for them.
@@ -693,6 +803,9 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     fittedHeight: (shape) => layouts.fittedHeight(shape),
     laser,
     arrowRoute: () => arrowRoute,
+    newOutline: () => ({ geo: state.shapeGeo, fill: shapeFill }),
+    quickConnect: (id, side) => quickConnect(id, side),
+    editing: () => state.editing !== null,
   };
   const interaction = new Interaction(host);
 
@@ -726,22 +839,29 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
 
     let drawn = 0;
     if (shapes.dirty) {
-      const ctx = shapes.ctx;
-      ctx.setTransform(pr, 0, 0, pr, 0, 0);
-      ctx.clearRect(0, 0, viewport.width, viewport.height);
-      // World -> device pixels: scale by zoom and pixel ratio, shift by the camera.
-      const scale = pr * camera.zoom;
-      ctx.setTransform(scale, 0, 0, scale, -camera.x * scale, -camera.y * scale);
       const editing = editor.editing;
-      drawn = paintShapes(ctx, scene.visible(visibleBounds(camera, viewport)), {
-        scene,
-        palette: theme.palette,
-        zoom: camera.zoom,
-        // The editor shows the text of the shape being edited.
-        textLayout: (shape) => (shape.id === editing ? undefined : textLayout(shape)),
-        stroke: (shape) => strokes.get(shape),
-        image: imageOf,
-      });
+      const damage = scene.takeDamage();
+      // The shape being edited shows its text in the editor, not on the
+      // canvas: starting or stopping changes how it's drawn.
+      if (editing !== paintedEditing && !damage.all) {
+        for (const id of [paintedEditing, editing]) {
+          const shape = id === null ? undefined : scene.get(id);
+          if (shape) damage.boxes.push(sceneExtent(shape));
+        }
+      }
+      paintedEditing = editing;
+      const view = layerView(camera, viewport, pr, shapes.canvas);
+      drawn = shapes.paint(view, damage, (ctx, boxes) =>
+        paintShapes(ctx, scene.visibleIn(boxes), {
+          scene,
+          palette: theme.palette,
+          zoom: camera.zoom,
+          // The editor shows the text of the shape being edited.
+          textLayout: (shape) => (shape.id === editing ? undefined : textLayout(shape)),
+          stroke: (shape) => strokes.get(shape),
+          image: imageOf,
+        }),
+      ).drawn;
       shapes.dirty = false;
       // Shapes or the camera moved: the editor moves with them.
       editor.update();
@@ -786,7 +906,20 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
       ctx.stroke();
     };
     const outlineShape = (shape: Shape) => {
-      if (shape.type !== "ellipse") {
+      const geo = geoOf(shape);
+      if (geo !== "rectangle" && geo !== "ellipse" && hasGeo(shape.type)) {
+        // The outline itself, turned with the shape.
+        const c = shapeCenter(shape);
+        const cos = Math.cos(shape.rotation);
+        const sin = Math.sin(shape.rotation);
+        const points = geoPolygon(geo, shape.w, shape.h).map((p) => ({
+          x: c.x + p.x * cos - p.y * sin,
+          y: c.y + p.x * sin + p.y * cos,
+        }));
+        outline(points, true);
+        return;
+      }
+      if (geo !== "ellipse") {
         outline(shapeOutline(shape), !isLinear(shape.type));
         return;
       }
@@ -870,6 +1003,29 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
         ctx.fill();
         ctx.stroke();
       }
+    }
+    // Quick-connect "+"s beside the one note or shape selected.
+    const connectable = interaction.connectable();
+    if (connectable) {
+      ctx.save();
+      ctx.lineWidth = 1.5;
+      for (const { at } of connectHandles(connectable, camera)) {
+        ctx.beginPath();
+        ctx.arc(at.x, at.y, CONNECT_HANDLE_RADIUS, 0, Math.PI * 2);
+        ctx.fillStyle = handleFill;
+        ctx.globalAlpha = 0.95;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.stroke();
+        const arm = CONNECT_HANDLE_RADIUS * 0.5;
+        ctx.beginPath();
+        ctx.moveTo(at.x - arm, at.y);
+        ctx.lineTo(at.x + arm, at.y);
+        ctx.moveTo(at.x, at.y - arm);
+        ctx.lineTo(at.x, at.y + arm);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     // The shape an arrow end being dragged would attach to.
@@ -1132,6 +1288,27 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     if (route) arrowRoute = route;
   };
 
+  const setShapeGeo = (geo: Geo) => {
+    if (geo === "ellipse") {
+      setTool("ellipse");
+      return;
+    }
+    if (geo !== state.shapeGeo) setState({ ...state, shapeGeo: geo });
+    setTool("rectangle");
+  };
+
+  const setOutlineStyle = (style: { geo?: Geo; fill?: Fill }) => {
+    if (style.fill) shapeFill = style.fill;
+    if (hasLocked(scene, state.selection)) return;
+    const ids = styleTargets(scene, state.selection).filter((id) =>
+      hasGeo(scene.get(id)?.type ?? "line"),
+    );
+    if (ids.length === 0) return;
+    command((tx) => {
+      for (const id of ids) tx.update(id, style);
+    });
+  };
+
   /**
    * Formats text: while typing, what's selected in it (see `TextEditor.format`);
    * otherwise all the text of every selected shape, parts formatted on their
@@ -1182,6 +1359,45 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     });
   };
 
+  /** Moves each of `units` as `moves` says, in one undo step: what's in it goes along, and it joins or leaves frames as it lands. */
+  const applyMoves = (units: readonly Unit[], moves: ReadonlyMap<ShapeId, Move>) => {
+    if (moves.size === 0) return;
+    const moving = new Set(
+      withDescendants(
+        scene,
+        units.map((u) => u.shape.id),
+      ),
+    );
+    command((tx) => {
+      for (const unit of units) {
+        const move = moves.get(unit.shape.id);
+        if (!move) continue;
+        for (const id of movers(scene, [unit.shape.id])) {
+          const shape = scene.get(id);
+          if (!shape) continue;
+          tx.update(id, {
+            ...asDrawn(shape),
+            ...translate(shape, move.dx, move.dy),
+            ...detachUnless(shape, (target) => moving.has(target)),
+          });
+        }
+        for (const [id, patch] of reparentOnMove(scene, [unit.shape], moving, move.dx, move.dy))
+          tx.update(id, patch);
+      }
+    });
+  };
+
+  const arrange = (plan: (units: readonly Unit[]) => Map<ShapeId, Move>) => {
+    if (doc.readOnly || hasLocked(scene, state.selection)) return;
+    const units = arrangeUnits(scene, state.selection);
+    applyMoves(units, plan(units));
+  };
+
+  const alignSelection = (edge: AlignEdge) => arrange((units) => alignMoves(units, edge));
+  const distributeSelection = (axis: DistributeAxis) =>
+    arrange((units) => distributeMoves(units, axis));
+  const tidySelection = () => arrange((units) => tidyMoves(units));
+
   const groupSelection = () => {
     if (!state.canGroup || doc.readOnly || state.selectionLocked) return;
     let id: ShapeId | null = null;
@@ -1221,6 +1437,82 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     });
     if (state.tool !== "select") setTool("select");
     setSelection(copies);
+  };
+
+  /** A template's shapes with its text shapes as tall as their text is in this browser's fonts. */
+  const fitTemplate = (list: readonly Shape[]) =>
+    list.map((s) => (s.type === "text" ? { ...s, ...withHeight(s, layouts.fittedHeight(s)) } : s));
+
+  const templatePreview = (list: readonly Shape[]): string | null =>
+    exportSvg({
+      scene: new Scene(staticDoc(fitTemplate(list)), { extent: sceneExtent }),
+      ids: null,
+      palette: LIGHT_PALETTE,
+      // Shown on the board's own light grey.
+      background: "none",
+      textLayout,
+      stroke: () => undefined,
+    });
+
+  function quickConnect(id: ShapeId, side: Side) {
+    const source = scene.get(id);
+    if (doc.readOnly || !source || !canQuickConnect(source) || isLocked(scene, id)) return;
+    interaction.cancel();
+    const { shape, arrow } = connectedPair(scene, source, side, arrowRoute);
+    doc.checkpoint();
+    // One after the other, so each lands in the frame it's in, the arrow on top.
+    transact(doc, scene, (tx) => tx.add({ ...shape, ...placeNew(scene, shape) }));
+    transact(doc, scene, (tx) => tx.add({ ...arrow, ...placeNew(scene, arrow) }));
+    doc.checkpoint();
+    setSelection([shape.id]);
+    bringIntoView(shape.id);
+    editText(shape.id);
+  }
+
+  const connectSelection = (side: Side) => {
+    const [only] = state.selection;
+    if (state.selection.length === 1 && only) quickConnect(only, side);
+  };
+
+  const insertTemplate = (list: readonly Shape[]) => {
+    if (doc.readOnly || list.length === 0) return;
+    interaction.cancel();
+    const shapes = fitTemplate(list);
+    const box = unionBoxes(shapes.filter((s) => s.type !== "group").map(shapeBounds));
+    if (!box) return;
+    const w = box.maxX - box.minX;
+    const h = box.maxY - box.minY;
+    let at = screenToWorld(state.camera, viewportCenter());
+    const room = {
+      minX: at.x - w / 2 - TEMPLATE_GAP,
+      minY: at.y - h / 2 - TEMPLATE_GAP,
+      maxX: at.x + w / 2 + TEMPLATE_GAP,
+      maxY: at.y + h / 2 + TEMPLATE_GAP,
+    };
+    if (scene.visible(room).length > 0) {
+      const all = unionBoxes(
+        scene
+          .ordered()
+          .filter((s) => s.type !== "group")
+          .map(shapeBounds),
+      );
+      if (all) at = { x: all.maxX + TEMPLATE_GAP + w / 2, y: all.minY + h / 2 };
+    }
+    let units: ShapeId[] = [];
+    command((tx) => {
+      units = pasteShapes(scene, tx, shapes, at);
+    });
+    if (state.tool !== "select") setTool("select");
+    setSelection(units);
+    const { width, height } = state.viewport;
+    if (!(width > 0 && height > 0)) return;
+    stopFollowing();
+    const fit = Math.min(
+      (width * TEMPLATE_SHARE) / Math.max(1, w),
+      (height * TEMPLATE_SHARE) / Math.max(1, h),
+    );
+    followTarget = centerOn(at, state.viewport, clampZoom(Math.min(1, fit)));
+    schedule();
   };
 
   const pasteText = (raw: string) => {
@@ -1519,6 +1811,14 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
       return true;
     }
 
+    // Ctrl/⌘ + an arrow key grows a joined copy of the selected shape that way, as in Whimsical.
+    const connectSide = CONNECT_KEYS[event.key];
+    if (mod && !event.altKey && !event.shiftKey && connectSide && state.selection.length === 1) {
+      const only = scene.get(state.selection[0] as ShapeId);
+      if (!only || !canQuickConnect(only) || doc.readOnly) return false;
+      connectSelection(connectSide);
+      return true;
+    }
     if (mod && !event.altKey) {
       if (key === "z") event.shiftKey ? redo() : undo();
       else if (key === "y") redo();
@@ -1537,6 +1837,19 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     // Shift + Alt + L, as in tldraw: Ctrl + L belongs to the browser.
     if (event.altKey && event.shiftKey && event.code === "KeyL" && !mod) {
       toggleLock();
+      return true;
+    }
+    // Alt + a letter lines the selection up, as in Figma.
+    if (event.altKey && !mod && state.selection.length > 0) {
+      const edge = event.shiftKey ? undefined : ALIGN_KEYS[event.code];
+      if (edge) {
+        alignSelection(edge);
+        return true;
+      }
+      if (event.shiftKey && event.code === "KeyH") distributeSelection("horizontal");
+      else if (event.shiftKey && event.code === "KeyV") distributeSelection("vertical");
+      else if (event.shiftKey && event.code === "KeyT") tidySelection();
+      else return false;
       return true;
     }
     if (mod || event.altKey) return false;
@@ -1574,7 +1887,9 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     }
     const tool = TOOL_KEYS[key];
     if (tool && !event.shiftKey && !event.repeat) {
-      setTool(tool);
+      // R is for rectangles, whatever outline the shape tool last drew.
+      if (tool === "rectangle") setShapeGeo("rectangle");
+      else setTool(tool);
       return true;
     }
     return false;
@@ -1599,7 +1914,7 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
   const onColorSchemeChange = () => {
     theme = readTheme(container, isDark());
     overviewCache = null;
-    markAllDirty();
+    redrawAll();
     // The minimap's colors follow the theme.
     setState({ ...state });
   };
@@ -1647,15 +1962,23 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     setSelectionColor,
     toggleLock,
     setLineStyle,
+    setShapeGeo,
+    setOutlineStyle,
     setTextStyle,
     toggleTextStyle,
     reorderSelection,
+    alignSelection,
+    distributeSelection,
+    tidySelection,
     groupSelection,
     ungroupSelection,
     copySelection,
     cutSelection,
     paste,
     pasteText,
+    insertTemplate,
+    templatePreview,
+    connectSelection,
     insertImage,
     toggleReaction,
     editText,
@@ -1690,7 +2013,7 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
       colorScheme = scheme;
       onColorSchemeChange();
     },
-    invalidate: markAllDirty,
+    invalidate: redrawAll,
     destroy() {
       interaction.cancel();
       editor.stop();

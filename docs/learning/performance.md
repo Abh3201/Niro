@@ -49,5 +49,5 @@ This is *level of detail*, borrowed from games, where far-away models have fewer
 ## What's left
 
 - Text at 25% is readable and expensive: each line is a `fillText` call every frame. Drawing each note's text once into a small image, and reusing it, would fix it. It costs memory, and the image has to be redrawn at each zoom level.
-- Adding a shape rebuilds the whole tree of groups and frames: about 12 ms on 10,000 shapes. It could be updated in place.
+- ~~Adding a shape rebuilds the whole tree of groups and frames.~~ Now changed in place, and only what changed is drawn again: see the addendum to [decision 0007](../decisions/0007-rendering-performance.md#addendum-december-2026-draw-only-what-changed).
 - Fully zoomed out is 20 ms in software. WebGL (lab L8) draws thousands of rectangles in one call.

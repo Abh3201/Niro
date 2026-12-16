@@ -27,8 +27,8 @@ export function MenuButton({
   /** Shows the button highlighted, for a mode one of the items turned on. */
   active?: boolean;
   badge?: number;
-  /** Where the menu opens: to the right of a left-hand toolbar, or above a bottom one. */
-  side: "right" | "above";
+  /** Where the menu opens: to the right of a left-hand toolbar, above a bottom one, or below a top one. */
+  side: "right" | "above" | "below";
   /** The items; call close after an item has done its work. */
   children: (close: () => void) => ReactNode;
 }) {

@@ -1,3 +1,4 @@
+export type { AlignEdge, DistributeAxis } from "./align";
 export { benchmarkBoard } from "./bench-board";
 export * from "./camera";
 export { backingStoreSize } from "./canvas";
@@ -15,6 +16,14 @@ export {
   type ToolName,
 } from "./engine";
 export type { View } from "./follow";
+export {
+  GEO_NAMES,
+  type GeoPath,
+  geoOf,
+  geoPath,
+  type PathCommand,
+  svgPathData,
+} from "./geo";
 export type { Box, Point, Viewport } from "./geometry";
 export type { ImageLoader } from "./images";
 export {
@@ -26,6 +35,8 @@ export {
   worldToOverview,
 } from "./overview";
 export type { RemotePeer } from "./presence";
+export type { Side } from "./quick-connect";
 export { DARK_PALETTE, LIGHT_PALETTE, type Palette } from "./render";
 export type { TextStyle, TextStylePatch } from "./rich-text";
+export { TEMPLATES, type Template, type TemplateCategory } from "./templates";
 export { FONT_FAMILIES } from "./text";

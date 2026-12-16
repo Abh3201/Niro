@@ -1,6 +1,8 @@
 import {
   DEFAULT_COLOR,
   type DocStore,
+  type Fill,
+  type Geo,
   holdsText,
   isLinear,
   type LineRoute,
@@ -15,6 +17,7 @@ import {
 import { asDrawn, canAttachTo, detachUnless } from "./arrows";
 import type { Camera } from "./camera";
 import { type PenPoint, strokeShape } from "./freehand";
+import { GEO_DEFAULT_SIZE } from "./geo";
 import {
   type Box,
   boxContainsBox,
@@ -23,6 +26,7 @@ import {
   type Point,
   unionBoxes,
 } from "./geometry";
+import { canQuickConnect, connectHandleAt, type Side } from "./quick-connect";
 import type { Scene } from "./scene";
 import {
   frameCenter,
@@ -126,6 +130,12 @@ export interface EditorHost {
   laser?(p: Point | null): void;
   /** How arrows drawn from now on are routed. */
   arrowRoute?(): LineRoute;
+  /** The outline the rectangle tool draws, and how new rectangles and ellipses are filled. */
+  newOutline?(): { geo: Geo; fill: Fill };
+  /** Adds a copy of `id` beside its `side`, joined to it by an arrow (see `quick-connect.ts`). */
+  quickConnect?(id: ShapeId, side: Side): void;
+  /** True while a shape's text is being edited. */
+  editing?(): boolean;
 }
 
 /** Hit tolerance around shapes and lines, in CSS pixels. */
@@ -197,6 +207,8 @@ type Gesture =
       from: ShapeId | null;
       target: ShapeId | null;
     }
+  /** Pressed a quick-connect "+": a click adds a joined copy, a drag draws an arrow from the shape. */
+  | { kind: "connect"; start: ToolPointer; from: ShapeId; side: Side }
   /** The laser pointer: shown to everyone, never stored. */
   | { kind: "laser" }
   /** A pen stroke, drawn in the overlay until it's finished. */
@@ -358,6 +370,18 @@ export class Interaction {
       this.host.overlayChanged();
       return;
     }
+    if (g.kind === "connect") {
+      if (distance(p.screen, g.start.screen) < dragThreshold(p)) return;
+      this.holdStep();
+      this.gesture = {
+        kind: "create",
+        start: g.start,
+        type: "arrow",
+        id: null,
+        from: g.from,
+        target: null,
+      };
+    }
     if (g.kind === "pending") {
       if (distance(p.screen, g.start.screen) < dragThreshold(p)) return;
       if (g.onDrag === "move") this.beginMove(g.start);
@@ -381,6 +405,7 @@ export class Interaction {
     this.snapGuides = [];
     if (g.kind === "laser") this.host.laser?.(null);
     if (g.kind === "pending") g.onClick?.();
+    if (g.kind === "connect") this.host.quickConnect?.(g.from, g.side);
     if (g.kind === "resize") this.finishResize(g);
     if (g.kind === "create") this.finishCreate(g, p);
     if (g.kind === "text") this.finishText(g, p);
@@ -454,6 +479,7 @@ export class Interaction {
         cursor = resizeCursor(handle.handle, frame?.kind === "box" ? frame.shape.rotation : 0);
       else if (handle?.kind === "rotate") cursor = "grab";
       else if (handle?.kind === "line-end") cursor = "crosshair";
+      else if (this.connectAt(p)) cursor = "pointer";
       else hovered = this.unitAt(p);
     }
     if (hovered !== this.hoveredId || cursor !== this.hoverCursor) {
@@ -461,6 +487,27 @@ export class Interaction {
       this.hoverCursor = cursor;
       this.host.overlayChanged();
     }
+  }
+
+  /**
+   * The quick-connect "+" under `p`: one of four beside the one note or
+   * shape selected, when the board can be edited.
+   */
+  connectAt(p: ToolPointer): { from: ShapeId; side: Side } | null {
+    const shape = this.connectable();
+    if (!shape) return null;
+    const side = connectHandleAt(shape, this.host.camera(), p.screen);
+    return side && { from: shape.id, side };
+  }
+
+  /** The shape that shows quick-connect "+"s now, if any. */
+  connectable(): Shape | null {
+    const { host } = this;
+    if (!host.quickConnect || host.doc.readOnly || host.tool() !== "select") return null;
+    if (host.editing?.()) return null;
+    if (this.gesture.kind !== "idle") return null;
+    const frame = this.frame();
+    return frame?.kind === "box" && canQuickConnect(frame.shape) ? frame.shape : null;
   }
 
   /** What a click at `p` would select: the shape there, or the group it's in. */
@@ -500,6 +547,12 @@ export class Interaction {
           before: frame.shape,
           target: handle.end === "start" ? frame.shape.from : frame.shape.to,
         };
+      return true;
+    }
+
+    const connect = this.connectAt(p);
+    if (connect) {
+      this.gesture = { kind: "connect", start: p, ...connect };
       return true;
     }
 
@@ -757,7 +810,8 @@ export class Interaction {
     if (id === null) {
       // A click without a drag drops a default-size shape centered on the pointer.
       id = newShapeId();
-      const shape = this.newShape(id, g.type, defaultGeometry(g.type, p.world));
+      const geo = g.type === "rectangle" ? this.host.newOutline?.().geo : undefined;
+      const shape = this.newShape(id, g.type, defaultGeometry(g.type, p.world, geo));
       host.scheduleWrite(() => host.transact((tx) => tx.add(shape)));
     }
     host.flushWrite();
@@ -837,6 +891,7 @@ export class Interaction {
       from: null,
       to: null,
       ...(type === "arrow" && this.host.arrowRoute?.() === "elbow" && { route: "elbow" as const }),
+      ...((type === "rectangle" || type === "ellipse") && this.outlineOf(type)),
       ...(takesTextStyle(type) && { font: NEW_TEXT_FONT }),
       ...geometry,
     };
@@ -845,6 +900,16 @@ export class Interaction {
       ...(type === "freehand"
         ? placeOnNote(this.host.scene, shape, note)
         : placeNew(this.host.scene, shape)),
+    };
+  }
+
+  /** The outline and fill a new rectangle or ellipse gets: only what isn't the default. */
+  private outlineOf(type: "rectangle" | "ellipse"): { geo?: Geo; fill?: Fill } {
+    const chosen = this.host.newOutline?.();
+    if (!chosen) return {};
+    return {
+      ...(type === "rectangle" && chosen.geo !== "rectangle" && { geo: chosen.geo }),
+      ...(chosen.fill !== "solid" && { fill: chosen.fill }),
     };
   }
 
@@ -946,10 +1011,10 @@ function textAt(at: Point): ShapePatch {
 
 const penPoint = (p: ToolPointer): PenPoint => ({ ...p.world, pressure: p.pressure });
 
-function defaultGeometry(type: ShapeTool, center: Point): ShapePatch {
+function defaultGeometry(type: ShapeTool, center: Point, geo?: Geo): ShapePatch {
   if (type === "line" || type === "arrow") {
     return { x: center.x - DEFAULT_LINE_LENGTH / 2, y: center.y, w: DEFAULT_LINE_LENGTH, h: 0 };
   }
-  const { w, h } = DEFAULT_SIZE[type];
+  const { w, h } = geo ? GEO_DEFAULT_SIZE[geo] : DEFAULT_SIZE[type];
   return { x: center.x - w / 2, y: center.y - h / 2, w, h };
 }
