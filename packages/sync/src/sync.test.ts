@@ -708,6 +708,18 @@ describe("Room whole board", () => {
     room.destroy();
   });
 
+  it("answers a connection's step 1 only once", () => {
+    const { room, others } = roomWith(100, "view");
+    const [viewer] = others as [FakePeer];
+    room.receive(viewer, nothing);
+    room.receive(viewer, syncStep1(new Y.Doc()));
+    room.receive(viewer, nothing);
+    expect(viewer.sent).toHaveLength(1);
+    expect(room.stats.wholeBoardEncoded).toBe(1);
+    expect(room.stats.wholeBoardReused).toBe(0);
+    room.destroy();
+  });
+
   it("sends a client that has some of the board only what it lacks", () => {
     const { room, doc, others } = roomWith(100, "view");
     const [returning] = others as [FakePeer];

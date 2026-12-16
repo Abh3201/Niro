@@ -116,6 +116,8 @@ interface Member {
   behind: Uint8Array | null;
   /** When it fell behind, on the room's clock: the longest-waiting catch up first. */
   behindAt: number;
+  /** Its step 1 has been answered: a connection catches up once, as it opens. */
+  answered: boolean;
 }
 
 /** The whole board, encoded once for everyone who arrives with nothing, and what changed since. */
@@ -280,6 +282,7 @@ export class Room {
       missedPresence: false,
       behind: null,
       behindAt: 0,
+      answered: false,
     };
     this.members.set(peer, member);
     // Before step 1, so the client knows by the time it's caught up.
@@ -334,6 +337,12 @@ export class Room {
   private receiveSync(peer: Peer, member: Member, decoder: decoding.Decoder): void {
     const type = decoding.readVarUint(decoder);
     if (type === sync.messageYjsSyncStep1) {
+      // Clients send it once, as they connect. Answering more would only
+      // encode the board again and again: up to 35 ms each for a
+      // 10,000-shape board, 200 times a second within the rate limit, for
+      // anyone with a link, even a view-only one.
+      if (member.answered) return;
+      member.answered = true;
       this.answerStep1(peer, decoding.readVarUint8Array(decoder));
       return;
     }

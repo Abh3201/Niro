@@ -63,6 +63,7 @@ The first release: a whiteboard you can run yourself and share by link.
 - The realtime server loads a stored board about twice as fast (a 10,000-shape board with a session's worth of saved changes: 0.4 s to 0.18 s), and each save to Postgres is one round trip instead of four.
 - A browser on a slow connection no longer falls further and further behind: once 64 KB is queued for it, the realtime server stops sending it updates and cursors, and sends everything it missed as one update when it has caught up. Simulated, a phone on a 400 kbit/s link watching 20 people drag stays about 3 s behind, where it fell 24 s behind within a minute and kept falling, and the server queues at most 64 KB for it instead of up to 8 MB ([decision 0019](docs/decisions/0019-slow-and-busy-connections.md)).
 - A browser the realtime server turns away (too many people on the board or the server, or the server restarting) says "Server busy" instead of "Offline", explains it, and retries more slowly until it gets in.
+- The realtime server answers a connection's sync step 1 only once. Repeating it made the server encode the whole board each time (up to 35 ms for 10,000 shapes, 200 times a second within the rate limit), so anyone with a link, even a view-only one, could keep the server busy.
 
 ### Known limits
 
