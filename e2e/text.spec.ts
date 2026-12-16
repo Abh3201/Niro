@@ -152,6 +152,13 @@ test("formatting applies to a note's whole text, undoes, survives a reload and e
   await page.keyboard.type("!");
   await expect(editor.locator("span", { hasText: "!" })).toHaveCSS("font-weight", "700");
   await expect(editor.locator("span", { hasText: "Hello" })).toHaveCSS("font-weight", "400");
+  // With the caret inside a word, the word is formatted, as in word processors.
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Control+i");
+  await expect(editor.locator("span", { hasText: "Hello" })).toHaveCSS("font-style", "italic");
+  await expect(editor.locator("span", { hasText: "!" })).toHaveCSS("font-style", "normal");
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await expectStatus(page, 1, 0);
@@ -164,6 +171,11 @@ test("formatting applies to a note's whole text, undoes, survives a reload and e
   const svg = await readFile(await file.path(), "utf8");
   expect(svg).toContain("bold 100px");
   expect(svg).toContain("Hello");
+  // The hand font goes in the file, so it looks the same opened anywhere:
+  // only the faces used (Latin, regular and bold), not Kalam's Devanagari.
+  expect(svg.match(/@font-face/g)).toHaveLength(2);
+  expect(svg).toContain("src:url(data:font/woff2;base64,");
+  expect(svg).toContain('lengthAdjust="spacingAndGlyphs"');
 
   await page.reload();
   await waitUntilLive(page);

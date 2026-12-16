@@ -25,6 +25,7 @@ import {
   rangeTextStyle,
   type TextStyle,
   type TextStylePatch,
+  wordAround,
 } from "./rich-text";
 import { shapeCenter } from "./shapes";
 import { textStylePatch } from "./structure";
@@ -176,7 +177,8 @@ export function readEditor(
  * two people typing in one shape both keep their text. Others' typing comes
  * in as it arrives, with this user's cursor kept on the same characters.
  *
- * Formatting applies to what's selected. With nothing selected it's held for
+ * Formatting applies to what's selected. With nothing selected and the
+ * caret inside a word, it applies to the word; elsewhere it's held for
  * what's typed next (as in word processors), except on an empty line, which
  * takes it at once so the line shows it; with no text at all, it's the
  * shape's own (docs/decisions/0014-rich-text.md).
@@ -371,8 +373,10 @@ export class TextEditor {
           start === end &&
           (start === 0 || text[start - 1] === "\n") &&
           (start === text.length || text[start] === "\n");
+        const word = start === end ? wordAround(text, start) : null;
         if (start < end) formats.push({ index: start, length: end - start, marks });
         else if (emptyLine) formats.push({ index: styleIndex(text, start), length: 1, marks });
+        else if (word) formats.push({ index: word[0], length: word[1] - word[0], marks });
         else
           this.pending = {
             index: start,

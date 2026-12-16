@@ -489,6 +489,16 @@ export class Interaction {
     }
   }
 
+  /** True when a press at `p` would take a selection handle or a quick-connect "+". */
+  onHandle(p: ToolPointer): boolean {
+    if (this.host.tool() !== "select" || this.host.doc.readOnly) return false;
+    const frame = this.frame();
+    return (
+      (frame !== null && handleAt(frame, this.host.camera(), p.screen) !== null) ||
+      this.connectAt(p) !== null
+    );
+  }
+
   /**
    * The quick-connect "+" under `p`: one of four beside the one note or
    * shape selected, when the board can be edited.

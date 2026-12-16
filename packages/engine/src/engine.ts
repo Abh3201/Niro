@@ -42,9 +42,10 @@ import {
   zoomAt,
 } from "./camera";
 import { copyShapes, pasteShapes } from "./clipboard";
-import { exportPng, exportSvg } from "./export";
+import { exportPng, exportSvg, exportSvgWithFonts } from "./export";
 import type { View } from "./follow";
 import { easeCamera, followCamera } from "./follow";
+import { embeddedFontCss } from "./font-embed";
 import { StrokePaths, strokeOutline, traceOutline } from "./freehand";
 import { geoOf, geoPolygon } from "./geo";
 import { type Box, type Point, unionBoxes, type Viewport } from "./geometry";
@@ -65,6 +66,7 @@ import {
   connectHandles,
   type Side,
 } from "./quick-connect";
+import { pillAt } from "./reactions";
 import { DARK_PALETTE, drawnExtent, LIGHT_PALETTE, type Palette } from "./render";
 import { clearedBy, isEmptyPatch, type TextStyle, type TextStylePatch } from "./rich-text";
 import { Scene } from "./scene";
@@ -1609,6 +1611,23 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     setSelection([shape.id]);
   };
 
+  /** The pointer is over a reaction pill it can press. */
+  let overPill = false;
+  /** The pointer pressing a pill, until it lets go. */
+  let pillPress: number | null = null;
+  const canReact = () => state.tool === "select" && !!options.userId && !doc.readOnly;
+
+  /** Gives or takes back the reaction whose pill is at `p`; false when there's none. */
+  const pressPill = (p: Point): boolean => {
+    const user = options.userId;
+    if (!canReact() || !user) return false;
+    const pill = pillAt(scene, p, state.camera.zoom);
+    if (!pill) return false;
+    const mine = scene.get(pill.id)?.reactions?.[pill.reaction]?.includes(user) ?? false;
+    command((tx) => tx.react(pill.id, pill.reaction, user, !mine));
+    return true;
+  };
+
   const toggleReaction = (reaction: ReactionName) => {
     const user = options.userId;
     const ids = state.selection;
@@ -1933,14 +1952,33 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     zoomStep,
     resetZoom,
     primaryDragPans: () => state.tool === "hand",
-    toolDown: (pointer) => interaction.pointerDown(pointer),
-    toolMove: (pointer) => interaction.pointerMove(pointer),
-    toolUp: (pointer) => interaction.pointerUp(pointer),
-    toolHover: (pointer) => interaction.hover(pointer),
+    toolDown: (pointer) => {
+      // A press on a reaction pill gives or takes back that reaction,
+      // unless a selection handle or "+" is drawn over it.
+      if (!interaction.onHandle(pointer) && pressPill(pointer.world)) {
+        pillPress = pointer.pointerId;
+        return true;
+      }
+      return interaction.pointerDown(pointer);
+    },
+    toolMove: (pointer) => {
+      if (pillPress === null) interaction.pointerMove(pointer);
+    },
+    toolUp: (pointer) => {
+      if (pillPress === pointer.pointerId) pillPress = null;
+      else interaction.pointerUp(pointer);
+    },
+    toolHover: (pointer) => {
+      overPill =
+        canReact() &&
+        !interaction.onHandle(pointer) &&
+        pillAt(scene, pointer.world, state.camera.zoom) !== null;
+      interaction.hover(pointer);
+    },
     toolCancel: () => interaction.cancel(),
     doubleClick: (pointer) => interaction.doubleClick(pointer),
     keyDown,
-    toolCursor: () => interaction.cursor(),
+    toolCursor: () => (overPill ? "pointer" : interaction.cursor()),
     pointerMoved,
   });
 
@@ -2006,8 +2044,9 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
         image: imageOf,
       };
       if (format === "png") return exportPng(input);
-      const svg = exportSvg(input);
-      return Promise.resolve(svg === null ? null : new Blob([svg], { type: "image/svg+xml" }));
+      return exportSvgWithFonts(input, (use) => embeddedFontCss(use)).then((svg) =>
+        svg === null ? null : new Blob([svg], { type: "image/svg+xml" }),
+      );
     },
     setColorScheme(scheme) {
       colorScheme = scheme;

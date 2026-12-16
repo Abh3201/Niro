@@ -515,7 +515,7 @@ export class Scene {
   }
 
   /** True when `p` isn't cut off by any frame shape `id` is in. */
-  private visibleAt(id: ShapeId, p: Point): boolean {
+  visibleAt(id: ShapeId, p: Point): boolean {
     for (const frameId of this.framesAround(id)) {
       const frame = this.shapes.get(frameId);
       if (frame && !inside(frame, p)) return false;
