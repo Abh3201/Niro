@@ -7,7 +7,14 @@ import * as Y from "yjs";
 import { AccessDenied, SyncClient } from "./client";
 import { runScenario } from "./fuzz";
 import { MessageType, ReadOnlyReason, syncUpdate } from "./protocol";
-import { MAX_PENDING_BYTES, type Peer, type Role, Room } from "./room";
+import {
+  MAX_PENDING_BYTES,
+  type Peer,
+  PRESENCE_INTERVAL_MS,
+  presenceInterval,
+  type Role,
+  Room,
+} from "./room";
 import type { Socket } from "./socket";
 import { contentOf, presentIn, World } from "./testing";
 
@@ -147,7 +154,10 @@ function roomWithPeers<const R extends readonly Role[]>(...roles: R) {
     const peer: FakePeer = {
       sent: [],
       closed: null,
-      send: (data) => peer.sent.push(data),
+      send: (data) => {
+        peer.sent.push(data);
+        return true;
+      },
       close: (code) => {
         peer.closed = code;
       },
@@ -179,14 +189,14 @@ describe("Room", () => {
     room.receive(b, presence(2, { name: "b" }));
     // A second id from the same connection is ignored.
     room.receive(b, presence(3, { name: "b again" }));
-    expect(presentIn(room.awareness)).toEqual([1, 2]);
+    expect(room.present()).toEqual([1, 2]);
 
     // a reconnects before the server notices its first connection died.
     room.receive(aAgain, presence(1, { name: "a" }, 2));
     room.leave(a);
-    expect(room.awareness.getStates().get(1)).toEqual({ name: "a" });
+    expect(room.presenceOf(1)).toEqual({ name: "a" });
     room.leave(aAgain);
-    expect(presentIn(room.awareness)).toEqual([2]);
+    expect(room.present()).toEqual([2]);
     room.destroy();
   });
 
@@ -220,6 +230,7 @@ describe("Room", () => {
     doc.getMap("m").set("x", 1);
     room.receive(a, syncUpdate(Y.encodeStateAsUpdate(doc)));
     expect(room.doc.getMap("m").get("x")).toBe(1);
+    room.flush();
     expect(a.sent).toEqual([]);
     expect(viewer.sent).toHaveLength(1);
     room.destroy();
@@ -244,11 +255,196 @@ describe("Room", () => {
     b.sent.length = 0;
     room.receive(b, syncUpdate(first));
     expect(room.doc.getText("t").toString()).toBe("ab");
+    room.flush();
 
     const copy = new Y.Doc();
     Y.applyUpdate(copy, first);
     applySent(copy, b.sent);
     expect(copy.getText("t").toString()).toBe("ab");
+    room.destroy();
+  });
+});
+
+type SlowPeer = FakePeer & { full: boolean };
+
+/** A room on a hand-cranked clock: batches go out when the test says. Peers can be `full`. */
+function batchedRoom<const R extends readonly Role[]>(...roles: R) {
+  let time = 0;
+  const timers: { at: number; fn: () => void; cancelled: boolean }[] = [];
+  const room = new Room({
+    schedule: (delay, fn) => {
+      const timer = { at: time + delay, fn, cancelled: false };
+      timers.push(timer);
+      return () => {
+        timer.cancelled = true;
+      };
+    },
+    now: () => time,
+  });
+  const advance = (ms: number) => {
+    time += ms;
+    for (const timer of timers.splice(0)) {
+      if (timer.cancelled) continue;
+      if (timer.at <= time) timer.fn();
+      else timers.push(timer);
+    }
+  };
+  const peers = roles.map((role) => {
+    const peer: SlowPeer = {
+      sent: [],
+      closed: null,
+      full: false,
+      send: (data, droppable) => {
+        if (droppable && peer.full) return false;
+        peer.sent.push(data);
+        return true;
+      },
+      close: (code) => {
+        peer.closed = code;
+      },
+    };
+    room.join(peer, role);
+    peer.sent.length = 0;
+    return peer;
+  });
+  return { room, peers: peers as { [K in keyof R]: SlowPeer }, advance };
+}
+
+/** The presence states in the awareness messages among `messages`, by client id. */
+function presenceSent(messages: readonly Uint8Array[]): Map<number, unknown>[] {
+  const batches: Map<number, unknown>[] = [];
+  for (const message of messages) {
+    const decoder = decoding.createDecoder(message);
+    if (decoding.readVarUint(decoder) !== MessageType.Awareness) continue;
+    const entries = decoding.createDecoder(decoding.readVarUint8Array(decoder));
+    const batch = new Map<number, unknown>();
+    for (let n = decoding.readVarUint(entries); n > 0; n--) {
+      const id = decoding.readVarUint(entries);
+      decoding.readVarUint(entries);
+      batch.set(id, JSON.parse(decoding.readVarString(entries)));
+    }
+    batches.push(batch);
+  }
+  return batches;
+}
+
+describe("Room batching", () => {
+  it("waits longer between presence batches the more people a room has", () => {
+    expect([1, 2, 3, 11, 200].map(presenceInterval)).toEqual([0, 5, 10, 50, 50]);
+    expect(presenceInterval(200)).toBe(PRESENCE_INTERVAL_MS);
+  });
+
+  it("sends presence at most once an interval, as one message of everything that changed", () => {
+    const { room, peers, advance } = batchedRoom("edit", "edit", "view");
+    const [a, b, watcher] = peers;
+    expect(presenceInterval(3)).toBe(10);
+    // Alone, a change goes out at once, and not back to its sender.
+    room.receive(a, presence(1, { x: 0 }, 1));
+    advance(0);
+    expect(presenceSent(watcher.sent)).toEqual([new Map([[1, { x: 0 }]])]);
+    expect(presenceSent(a.sent)).toEqual([]);
+
+    // A stream: the next ones wait for the interval, and only the latest goes.
+    advance(2);
+    room.receive(a, presence(1, { x: 1 }, 2));
+    room.receive(b, presence(2, { x: 9 }, 1));
+    room.receive(a, presence(1, { x: 2 }, 3));
+    advance(5);
+    expect(presenceSent(watcher.sent)).toHaveLength(1);
+    advance(5);
+    const batches = presenceSent(watcher.sent);
+    expect(batches).toHaveLength(2);
+    expect(batches[1]).toEqual(
+      new Map([
+        [1, { x: 2 }],
+        [2, { x: 9 }],
+      ]),
+    );
+    // Changes from two people go to both: each gets its own back, which it ignores.
+    expect(presenceSent(a.sent)).toEqual([batches[1]]);
+    expect(room.stats.presenceBatches).toBe(2);
+    room.destroy();
+  });
+
+  it("tells everyone, the one who left included, when presence goes", () => {
+    const { room, peers, advance } = batchedRoom("edit", "view");
+    const [a, watcher] = peers;
+    room.receive(a, presence(1, { x: 0 }));
+    advance(100);
+    room.leave(a);
+    advance(100);
+    expect(presenceSent(watcher.sent).at(-1)).toEqual(new Map([[1, null]]));
+    expect(room.present()).toEqual([]);
+    room.destroy();
+  });
+
+  it("sends everyone's presence, and who left, to a connection that missed a batch while backed up", () => {
+    const { room, peers, advance } = batchedRoom("edit", "edit", "edit", "view");
+    const [a, b, c, slow] = peers;
+    room.receive(a, presence(1, { x: 0 }));
+    room.receive(b, presence(2, { x: 0 }));
+    room.receive(c, presence(3, { x: 0 }));
+    advance(100);
+    slow.full = true;
+    room.receive(a, presence(1, { x: 1 }, 2));
+    room.leave(c);
+    advance(100);
+    slow.full = false;
+    room.receive(b, presence(2, { x: 2 }, 2));
+    advance(100);
+    expect(presenceSent(slow.sent).at(-1)).toEqual(
+      new Map([
+        [1, { x: 1 }],
+        [2, { x: 2 }],
+        [3, null],
+      ]),
+    );
+    room.destroy();
+  });
+
+  it("refuses presence that isn't JSON: one bad state would spoil every batch it's in", () => {
+    const { room, peers } = batchedRoom("edit");
+    const [a] = peers;
+    const entries = encoding.createEncoder();
+    encoding.writeVarUint(entries, 1);
+    encoding.writeVarUint(entries, 1);
+    encoding.writeVarUint(entries, 1);
+    encoding.writeVarString(entries, "{not json");
+    const message = encoding.createEncoder();
+    encoding.writeVarUint(message, MessageType.Awareness);
+    encoding.writeVarUint8Array(message, encoding.toUint8Array(entries));
+    room.receive(a, encoding.toUint8Array(message));
+    expect(a.closed).toBe(1007);
+    expect(room.present()).toEqual([]);
+    room.destroy();
+  });
+
+  it("relays updates that arrive together as one message, merged", () => {
+    const { room, peers, advance } = batchedRoom("edit", "edit", "view");
+    const [a, b, watcher] = peers;
+    const edit = (clientID: number, key: string) => {
+      const doc = new Y.Doc();
+      doc.clientID = clientID;
+      doc.getMap("m").set(key, clientID);
+      return syncUpdate(Y.encodeStateAsUpdate(doc));
+    };
+    room.receive(a, edit(10, "x"));
+    room.receive(a, edit(11, "y"));
+    advance(0);
+    // All from one connection: it doesn't get them back.
+    expect(a.sent).toEqual([]);
+    expect(watcher.sent).toHaveLength(1);
+    room.receive(a, edit(12, "z"));
+    room.receive(b, edit(13, "w"));
+    advance(0);
+    // From two connections: everyone gets the batch, each sender its own edit back.
+    expect(watcher.sent).toHaveLength(2);
+    expect(a.sent).toHaveLength(1);
+    expect(b.sent).toHaveLength(2);
+    const copy = new Y.Doc();
+    applySent(copy, watcher.sent);
+    expect(copy.getMap("m").toJSON()).toEqual({ x: 10, y: 11, z: 12, w: 13 });
+    expect(room.stats.updateBatches).toBe(2);
     room.destroy();
   });
 });

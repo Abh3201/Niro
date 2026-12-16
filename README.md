@@ -76,6 +76,7 @@ In development both servers use a built-in secret; set `NIRO_SECRET` to use your
 | `pnpm build` | Production builds of the web app and realtime server |
 | `pnpm e2e` | Browser tests (Playwright) against the production build; run `pnpm build` first |
 | `pnpm bench` | Frame times on a seeded 10,000-shape board, written to `bench-results.json`; run `pnpm build` first |
+| `pnpm bench:server` | Load test of the realtime server (cursors, drags, opening a big board), written to `apps/realtime/bench-server-results.json`; run `pnpm build` first |
 
 ## Layout
 

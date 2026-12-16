@@ -35,11 +35,22 @@ export const roleOf = (node: string): Role => (node.startsWith("view") ? "view" 
 
 /** The realtime server on the simulated network. A crash loses its room: P3a has no storage. */
 export class SimServer {
-  room = new Room();
+  room: Room;
   up = true;
 
-  constructor(private readonly net: Network) {
+  constructor(
+    private readonly sim: Simulation,
+    private readonly net: Network,
+  ) {
+    this.room = this.newRoom();
     this.listen();
+  }
+
+  private newRoom(): Room {
+    return new Room({
+      schedule: (delay, fn) => this.sim.schedule(delay, fn),
+      now: () => this.sim.now,
+    });
   }
 
   crash(): void {
@@ -52,7 +63,7 @@ export class SimServer {
   restart(): void {
     if (this.up) return;
     this.up = true;
-    this.room = new Room();
+    this.room = this.newRoom();
     this.listen();
   }
 
@@ -60,7 +71,10 @@ export class SimServer {
     this.net.listen(SERVER, (connection) => {
       const room = this.room;
       const peer: Peer = {
-        send: (data) => connection.send(data),
+        send: (data) => {
+          connection.send(data);
+          return true;
+        },
         close: () => connection.close(),
       };
       room.join(peer, roleOf(connection.remote));
@@ -170,7 +184,10 @@ export class HostedSimServer {
     });
     this.net.listen(SERVER, (connection) => {
       const peer: Peer = {
-        send: (data) => connection.send(data),
+        send: (data) => {
+          connection.send(data);
+          return true;
+        },
         close: () => connection.close(),
       };
       const queued: Uint8Array[] = [];
@@ -262,7 +279,7 @@ export class World extends Clients {
 
   constructor(seed: number, latency: readonly [number, number] = [5, 50]) {
     super(seed, latency);
-    this.server = new SimServer(this.net);
+    this.server = new SimServer(this.sim, this.net);
   }
 }
 

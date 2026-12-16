@@ -173,7 +173,10 @@ describe("RoomHost", () => {
     const { room } = await lease;
     const sent: Uint8Array[][] = [[], []];
     const peer = (i: number): Peer => ({
-      send: (data) => sent[i]?.push(data),
+      send: (data) => {
+        sent[i]?.push(data);
+        return true;
+      },
       close: () => {},
     });
     const readOnlyNotices = (i: number) =>

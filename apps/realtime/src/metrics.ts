@@ -19,9 +19,14 @@ function series(name: string, labels: Labels, value: number): string {
   return `${name}${pairs.length > 0 ? `{${pairs.join(",")}}` : ""} ${number}`;
 }
 
+const NO_LABELS: Labels = Object.freeze({});
+
 /** Only ever goes up. Each set of labels is its own series. */
 export class Counter implements Metric {
   private readonly values = new Map<string, { labels: Labels; value: number }>();
+  /** The series without labels, kept apart: `add` runs for every message sent. */
+  private readonly plain = { labels: NO_LABELS, value: 0 };
+  private plainShown = false;
 
   /**
    * `start` lists the series shown at 0 before anything happens, so a
@@ -35,11 +40,24 @@ export class Counter implements Metric {
     for (const labels of start) this.inc(labels, 0);
   }
 
-  inc(labels: Labels = {}, by = 1): void {
+  inc(labels: Labels = NO_LABELS, by = 1): void {
+    if (labels === NO_LABELS || Object.keys(labels).length === 0) {
+      this.add(by);
+      return;
+    }
     const key = JSON.stringify(labels);
     const entry = this.values.get(key);
     if (entry) entry.value += by;
     else this.values.set(key, { labels, value: by });
+  }
+
+  /** Adds to the series without labels. */
+  add(by = 1): void {
+    if (!this.plainShown) {
+      this.plainShown = true;
+      this.values.set("{}", this.plain);
+    }
+    this.plain.value += by;
   }
 
   render(): string[] {

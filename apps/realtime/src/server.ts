@@ -293,6 +293,22 @@ export function createRealtimeServer(options: RealtimeServerOptions): RealtimeSe
   );
   registry.add(
     new Sampled(
+      "niro_update_batches_total",
+      "counter",
+      "Messages of document updates relayed, each to everyone on its board: updates that arrive together go out as one.",
+      () => host.stats.updateBatches,
+    ),
+  );
+  registry.add(
+    new Sampled(
+      "niro_presence_batches_total",
+      "counter",
+      "Messages of presence (cursors, selections) relayed, each to everyone on its board: at most one every 5 to 50 ms per board.",
+      () => host.stats.presenceBatches,
+    ),
+  );
+  registry.add(
+    new Sampled(
       "niro_updates_refused_total",
       "counter",
       "Document updates refused: from viewers, or to read-only boards.",
@@ -525,16 +541,17 @@ export function createRealtimeServer(options: RealtimeServerOptions): RealtimeSe
     };
     const peer: Peer = {
       send(data, droppable) {
-        if (ws.readyState !== ws.OPEN) return;
+        if (ws.readyState !== ws.OPEN) return false;
         if (ws.bufferedAmount > HARD_BUFFER_BYTES) {
           metrics.dropped.inc({ reason: "too_slow" });
           ws.terminate();
-          return;
+          return false;
         }
-        if (droppable && ws.bufferedAmount > SOFT_BUFFER_BYTES) return;
-        metrics.messagesOut.inc();
-        metrics.bytesOut.inc({}, data.length);
+        if (droppable && ws.bufferedAmount > SOFT_BUFFER_BYTES) return false;
+        metrics.messagesOut.add();
+        metrics.bytesOut.add(data.length);
         ws.send(data);
+        return true;
       },
       close: (code, reason) => ws.close(code, reason),
     };
@@ -549,8 +566,8 @@ export function createRealtimeServer(options: RealtimeServerOptions): RealtimeSe
         drop("invalid", CloseCode.InvalidMessage, "binary messages only");
         return;
       }
-      metrics.messagesIn.inc();
-      metrics.bytesIn.inc({}, data.length);
+      metrics.messagesIn.add();
+      metrics.bytesIn.add(data.length);
       // An editor's first catch-up can be the whole board: it's exempt from
       // the size and rate limits. Everything after it is a live change, or
       // cursors. A viewer's catch-up would be refused, so it gets no exemption.
