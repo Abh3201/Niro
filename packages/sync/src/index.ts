@@ -20,5 +20,5 @@ export {
   syncStep1,
   syncUpdate,
 } from "./protocol";
-export { type Peer, type Role, Room } from "./room";
+export { BEHIND_BYTES, type Peer, type Role, Room } from "./room";
 export { canInflate, fromWebSocket, type Socket, type WebSocketLike } from "./socket";

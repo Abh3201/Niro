@@ -1,6 +1,7 @@
 /** Test helpers: a realtime server on a free port, and browser tabs that connect to it. */
 import {
   type BoardStorage,
+  CloseCode,
   COMPRESSION_PARAM,
   fromWebSocket,
   type MemoryStorage,
@@ -91,13 +92,21 @@ export class Harness {
     return ws;
   }
 
-  /** The HTTP status the server answers an upgrade with, or 101. */
-  upgradeStatus(address: string): Promise<number> {
+  /**
+   * What the server does with an upgrade: its HTTP status when it refuses
+   * it, 101 when it takes the connection (and says something on it), or
+   * the reason it gave when it opened the connection only to turn it away
+   * for now (`CloseCode.Busy`).
+   */
+  upgradeStatus(address: string): Promise<number | string> {
     return new Promise((resolve) => {
       const ws = new WebSocket(address);
-      ws.once("open", () => {
+      ws.once("message", () => {
         ws.close();
         resolve(101);
+      });
+      ws.once("close", (code, reason) => {
+        resolve(code === CloseCode.Busy ? reason.toString() : code);
       });
       ws.once("unexpected-response", (_req, res) => resolve(res.statusCode ?? 0));
       ws.once("error", () => {});

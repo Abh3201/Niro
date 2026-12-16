@@ -25,7 +25,42 @@ export interface Peer {
    */
   send(data: Uint8Array, droppable: boolean): boolean;
   close(code: number, reason: string): void;
+  /**
+   * Bytes queued for this connection and not yet sent, when the transport
+   * knows. A connection with more than `BEHIND_BYTES` queued gets no more
+   * document updates until it has caught up; then it gets what it missed.
+   */
+  backlog?(): number;
 }
+
+/**
+ * A connection with more queued than this (a phone on a slow network, on a
+ * busy board) gets no more document updates, nor cursors, for now. Once
+ * its queue is down to `CAUGHT_UP_BYTES`, it gets everything it missed as
+ * one update, encoded from the room's document: that leaves out the
+ * content of values overwritten meanwhile, which during a drag is half the
+ * bytes of the updates it replaces. Then everyone's presence, as it is.
+ *
+ * Simulated, a phone on a 400 kbit/s link watching 20 people drag on a
+ * 10,000-shape board: sent everything, it fell 24 s behind in the first
+ * minute and kept falling, while the server queued 1.7 MB for it. Like
+ * this it stays about 3 s behind, and the server queues at most 67 KB
+ * (docs/decisions/0019-slow-and-busy-connections.md).
+ * Lower thresholds keep it closer, but catch up more often, and each
+ * catch-up carries the board's whole delete set (about 12 KB there).
+ */
+export const BEHIND_BYTES = 64 * 1024;
+/** See `BEHIND_BYTES`. */
+export const CAUGHT_UP_BYTES = 16 * 1024;
+/** How often a room looks whether connections that fell behind have caught up. */
+export const CATCH_UP_CHECK_MS = 100;
+/**
+ * Most catch-ups a room encodes at each look: about 3 ms each on a
+ * 10,000-shape board, so at most 6% of a core however many connections are
+ * slow, or make themselves slow. Those that fell behind together share
+ * one; the rest wait for the next look, the longest-waiting first.
+ */
+export const MAX_CATCH_UP_ENCODES = 2;
 
 /** Largest awareness state accepted, as JSON characters. A cursor and a selection fit easily. */
 const MAX_AWARENESS_STATE = 16 * 1024;
@@ -73,6 +108,14 @@ interface Member {
   clientId: number | null;
   /** A presence batch was skipped for this peer: it gets everyone's at the next one. */
   missedPresence: boolean;
+  /**
+   * While this connection is behind (`BEHIND_BYTES`): a state vector it is
+   * known to have. It gets no updates meanwhile, and everything since this
+   * once it has caught up.
+   */
+  behind: Uint8Array | null;
+  /** When it fell behind, on the room's clock: the longest-waiting catch up first. */
+  behindAt: number;
 }
 
 /** The whole board, encoded once for everyone who arrives with nothing, and what changed since. */
@@ -122,6 +165,8 @@ export interface RoomOptions {
  *   merged, as one message per connection instead of one per update.
  *   Updates from view-only connections are dropped, and so is every update
  *   once the room is read-only (`setReadOnly`).
+ * - A connection too far behind to take more (`BEHIND_BYTES`) is skipped,
+ *   and gets everything it missed as one update once it has caught up.
  * - Presence is relayed but never touches the document. It goes out in
  *   batches (`presenceInterval`), each state as its client wrote it:
  *   the room checks it is JSON but never re-encodes it.
@@ -139,6 +184,12 @@ export class Room {
     wholeBoardEncoded: 0,
     /** Times such an encoding was sent again rather than made again. */
     wholeBoardReused: 0,
+    /** Times a connection fell behind and stopped getting updates (`BEHIND_BYTES`). */
+    fellBehind: 0,
+    /** Bytes of update messages not sent to connections that were behind. */
+    skippedBytes: 0,
+    /** Bytes of the updates they got instead, with everything they missed, once caught up. */
+    catchUpBytes: 0,
   };
   private readonly members = new Map<Peer, Member>();
   private readOnlyReason: string | null = null;
@@ -150,6 +201,8 @@ export class Room {
   /** Updates applied but not yet relayed, and the connection each came from. */
   private outbox: { update: Uint8Array; origin: unknown }[] = [];
   private cancelRelay: (() => void) | null = null;
+  /** Set while connections are behind: the next look at whether they have caught up. */
+  private cancelCatchUp: (() => void) | null = null;
 
   private readonly presence = new Map<number, PresenceEntry>();
   /** Clients whose presence changed since the last batch. */
@@ -221,7 +274,13 @@ export class Room {
     // What was applied before this peer joined reaches it through the
     // handshake; relayed as well, it would arrive twice.
     this.relay();
-    const member: Member = { role, clientId: null, missedPresence: false };
+    const member: Member = {
+      role,
+      clientId: null,
+      missedPresence: false,
+      behind: null,
+      behindAt: 0,
+    };
     this.members.set(peer, member);
     // Before step 1, so the client knows by the time it's caught up.
     if (this.readOnlyReason !== null) peer.send(readOnlyMessage(this.readOnlyReason), false);
@@ -263,6 +322,7 @@ export class Room {
     this.destroyed = true;
     this.cancelRelay?.();
     this.cancelPresence?.();
+    this.cancelCatchUp?.();
     clearInterval(this.expiry);
     this.outbox = [];
     this.whole = null;
@@ -372,8 +432,66 @@ export class Room {
     const update = mergeMany(batch.map((entry) => entry.update));
     const message = syncUpdate(update);
     this.stats.updateBatches++;
-    for (const peer of this.members.keys()) if (peer !== sender) peer.send(message, false);
+    /** What everyone had before this batch, once someone falls behind with it. */
+    let before: Uint8Array | null = null;
+    for (const [peer, member] of this.members) {
+      if (peer === sender) continue;
+      if (member.behind === null && (peer.backlog?.() ?? 0) > BEHIND_BYTES) {
+        before ??= stateBefore(this.doc, update);
+        member.behind = before;
+        member.behindAt = this.now();
+        this.stats.fellBehind++;
+        this.scheduleCatchUp();
+      }
+      if (member.behind === null) peer.send(message, false);
+      else this.stats.skippedBytes += message.length;
+    }
   }
+
+  private scheduleCatchUp(): void {
+    if (this.cancelCatchUp || this.destroyed) return;
+    this.cancelCatchUp = this.schedule(CATCH_UP_CHECK_MS, this.catchUp);
+  }
+
+  /**
+   * Sends each connection that fell behind and has since caught up
+   * everything it missed, as one update; looks again later for the rest.
+   * Connections that fell behind with the same batch get the same message.
+   */
+  private readonly catchUp = () => {
+    this.cancelCatchUp = null;
+    // Whatever is waiting goes out first, so nobody gets it twice.
+    this.relay();
+    const ready: [Peer, Member][] = [];
+    let waiting = false;
+    for (const [peer, member] of this.members) {
+      if (member.behind === null) continue;
+      if ((peer.backlog?.() ?? 0) > CAUGHT_UP_BYTES) waiting = true;
+      else ready.push([peer, member]);
+    }
+    ready.sort(([, a], [, b]) => a.behindAt - b.behindAt);
+    const missed = new Map<Uint8Array, Uint8Array>();
+    for (const [peer, member] of ready) {
+      const since = member.behind as Uint8Array;
+      let message = missed.get(since);
+      if (!message) {
+        if (missed.size >= MAX_CATCH_UP_ENCODES) {
+          waiting = true;
+          continue;
+        }
+        message = syncUpdate(Y.encodeStateAsUpdate(this.doc, since));
+        missed.set(since, message);
+      }
+      member.behind = null;
+      this.stats.catchUpBytes += message.length;
+      peer.send(message, false);
+      if (member.missedPresence) {
+        const everyone = this.presenceMessage("known");
+        if (!everyone || peer.send(everyone, true)) member.missedPresence = false;
+      }
+    }
+    if (waiting) this.scheduleCatchUp();
+  };
 
   /**
    * A connection speaks for one awareness client: the first one it names.
@@ -466,7 +584,10 @@ export class Room {
     let everyone: Uint8Array | null | undefined;
     for (const [peer, member] of this.members) {
       if (peer === only) continue;
-      if (member.missedPresence) {
+      if (member.behind !== null) {
+        // Catching up comes first: cursors would keep its queue from emptying.
+        member.missedPresence = true;
+      } else if (member.missedPresence) {
         // It missed a batch while backed up: send it everyone, not just
         // what changed, and who left, so it drops their cursors.
         everyone ??= this.presenceMessage("known");
@@ -508,4 +629,17 @@ export class Room {
     encoding.writeVarUint8Array(encoder, encoding.toUint8Array(entries));
     return encoding.toUint8Array(encoder);
   }
+}
+
+/**
+ * The state vector `doc` had before `update`, the changes it applied last,
+ * all at once. An update from a transaction holds each client's changes
+ * from that client's clock before it, and a merge of consecutive ones
+ * holds them from the first one's, so that is where each client stood.
+ */
+function stateBefore(doc: Y.Doc, update: Uint8Array): Uint8Array {
+  const state = Y.decodeStateVector(Y.encodeStateVector(doc));
+  for (const [client, clock] of Y.parseUpdateMeta(update).from)
+    state.set(client, Math.min(clock, state.get(client) ?? clock));
+  return Y.encodeStateVector(state);
 }

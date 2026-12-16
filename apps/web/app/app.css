@@ -481,6 +481,10 @@ body {
   background: #dc2626;
 }
 
+.status[data-status="busy"]::before {
+  background: #d97706;
+}
+
 .badge {
   padding: 2px 8px;
   border-radius: 999px;

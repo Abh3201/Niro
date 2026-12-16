@@ -6,8 +6,18 @@ import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { AccessDenied, SyncClient } from "./client";
 import { runScenario } from "./fuzz";
-import { MessageType, ReadOnlyReason, syncStep1, syncUpdate } from "./protocol";
 import {
+  CloseCode,
+  MessageType,
+  ReadOnlyReason,
+  syncStep1,
+  syncStep2,
+  syncUpdate,
+} from "./protocol";
+import {
+  BEHIND_BYTES,
+  CATCH_UP_CHECK_MS,
+  CAUGHT_UP_BYTES,
   MAX_PENDING_BYTES,
   type Peer,
   PRESENCE_INTERVAL_MS,
@@ -449,6 +459,195 @@ describe("Room batching", () => {
   });
 });
 
+describe("Room slow connections", () => {
+  /** A batched room whose last peer reports `queued.bytes` as its backlog. */
+  const roomWithSlowPeer = <const R extends readonly Role[]>(...roles: R) => {
+    const world = batchedRoom(...roles);
+    const queued = { bytes: 0 };
+    const slow = world.peers[world.peers.length - 1] as SlowPeer;
+    slow.backlog = () => queued.bytes;
+    return { ...world, slow, queued };
+  };
+  const bytesOf = (messages: readonly Uint8Array[]) =>
+    messages.reduce((total, message) => total + message.length, 0);
+
+  it("skips a connection that falls behind, then sends everything it missed as one update", () => {
+    const { room, peers, slow, queued, advance } = roomWithSlowPeer("edit", "view", "view");
+    const [author, fast] = peers;
+    const doc = new Y.Doc();
+    doc.on("update", (update: Uint8Array) => room.receive(author, syncUpdate(update)));
+    const m = doc.getMap("m");
+    m.set("before", 0);
+    advance(0);
+    expect(slow.sent).toHaveLength(1);
+
+    queued.bytes = BEHIND_BYTES + 1;
+    for (let i = 0; i < 20; i++) {
+      m.set(`k${i}`, i);
+      advance(0);
+    }
+    expect(fast.sent).toHaveLength(21);
+    expect(slow.sent).toHaveLength(1);
+    advance(CATCH_UP_CHECK_MS);
+    expect(slow.sent).toHaveLength(1);
+
+    // Its queue empties: one update with all of it, the first skipped batch included.
+    queued.bytes = CAUGHT_UP_BYTES;
+    advance(CATCH_UP_CHECK_MS);
+    expect(slow.sent).toHaveLength(2);
+    const copy = new Y.Doc();
+    applySent(copy, slow.sent);
+    expect(copy.getMap("m").toJSON()).toEqual(m.toJSON());
+    expect(room.stats.fellBehind).toBe(1);
+    expect(room.stats.skippedBytes).toBe(bytesOf(fast.sent.slice(1)));
+    expect(room.stats.catchUpBytes).toBe((slow.sent[1] as Uint8Array).length);
+
+    // Caught up, it gets the next change as it happens.
+    m.set("after", 1);
+    advance(0);
+    expect(slow.sent).toHaveLength(3);
+    applySent(copy, slow.sent.slice(2));
+    expect(copy.getMap("m").toJSON()).toEqual(m.toJSON());
+    room.destroy();
+  });
+
+  it("sends one who missed a drag where the shape ended up, in fewer bytes than the drag", () => {
+    const { room, peers, slow, queued, advance } = roomWithSlowPeer("edit", "view", "view");
+    const [author, fast] = peers;
+    const doc = new Y.Doc();
+    doc.on("update", (update: Uint8Array) => room.receive(author, syncUpdate(update)));
+    const shape = new Y.Map<number>();
+    doc.getMap("shapes").set("s1", shape);
+    advance(0);
+    queued.bytes = BEHIND_BYTES + 1;
+    for (let x = 0; x < 100; x++) {
+      doc.transact(() => {
+        shape.set("x", x * 3.5);
+        shape.set("y", x * 1.25);
+      });
+      advance(0);
+    }
+    queued.bytes = 0;
+    advance(CATCH_UP_CHECK_MS);
+    const copy = new Y.Doc();
+    applySent(copy, slow.sent);
+    expect(copy.getMap("shapes").toJSON()).toEqual({ s1: { x: 99 * 3.5, y: 99 * 1.25 } });
+    const drag = bytesOf(fast.sent.slice(1));
+    expect(room.stats.catchUpBytes).toBeLessThan(drag * 0.75);
+    room.destroy();
+  });
+
+  it("gives everyone who fell behind with the same batch the same message, and its own edits still go out", () => {
+    const { room, peers, slow, queued, advance } = roomWithSlowPeer("edit", "edit", "edit");
+    const [author, other] = peers;
+    other.backlog = () => queued.bytes;
+    const doc = new Y.Doc();
+    doc.on("update", (update: Uint8Array) => room.receive(author, syncUpdate(update)));
+    queued.bytes = BEHIND_BYTES + 1;
+    doc.getMap("m").set("a", 1);
+    advance(0);
+    // The slow editor edits while behind: the others get it at once.
+    const mine = new Y.Doc();
+    mine.on("update", (update: Uint8Array) => room.receive(slow, syncUpdate(update)));
+    mine.getMap("m").set("b", 2);
+    advance(0);
+    expect(author.sent).toHaveLength(1);
+    doc.getMap("m").set("c", 3);
+    advance(0);
+    queued.bytes = 0;
+    advance(CATCH_UP_CHECK_MS);
+    expect(slow.sent).toHaveLength(1);
+    expect(other.sent).toHaveLength(1);
+    expect(slow.sent[0]).toBe(other.sent[0]);
+    applySent(mine, slow.sent);
+    expect(mine.getMap("m").toJSON()).toEqual({ a: 1, b: 2, c: 3 });
+    expect(room.stats.fellBehind).toBe(2);
+    room.destroy();
+  });
+
+  it("sends no cursors to a connection that is behind, and everyone's once it has caught up", () => {
+    const { room, peers, slow, queued, advance } = roomWithSlowPeer("edit", "edit", "view");
+    const [author, other] = peers;
+    const doc = new Y.Doc();
+    doc.on("update", (update: Uint8Array) => room.receive(author, syncUpdate(update)));
+    const cursor = (peer: Peer, clientId: number, clock: number, x: number) =>
+      room.receive(peer, presence(clientId, { x }, clock));
+    cursor(other, 2, 1, 0);
+    advance(PRESENCE_INTERVAL_MS);
+    expect(slow.sent).toHaveLength(1);
+
+    queued.bytes = BEHIND_BYTES + 1;
+    doc.getMap("m").set("a", 1);
+    advance(0);
+    // Behind: neither the update nor cursors, even with its queue below where cursors stop.
+    queued.bytes = CAUGHT_UP_BYTES + 1;
+    for (let clock = 2; clock < 10; clock++) {
+      cursor(other, 2, clock, clock);
+      advance(PRESENCE_INTERVAL_MS);
+    }
+    expect(slow.sent).toHaveLength(1);
+
+    queued.bytes = 0;
+    advance(CATCH_UP_CHECK_MS);
+    // The update with what it missed, then everyone's presence as it is now.
+    expect(slow.sent).toHaveLength(3);
+    const copy = new Y.Doc();
+    applySent(copy, slow.sent.slice(1, 2));
+    expect(copy.getMap("m").toJSON()).toEqual({ a: 1 });
+    expect(presenceSent(slow.sent.slice(2))).toEqual([new Map([[2, { x: 9 }]])]);
+    room.destroy();
+  });
+
+  it("encodes at most a few catch-ups at a time, the longest-waiting first", () => {
+    const { room, peers, advance } = batchedRoom("edit", "view", "view", "view", "view");
+    const [author, ...watchers] = peers;
+    const backlog = watchers.map(() => 0);
+    watchers.forEach((watcher, i) => {
+      watcher.backlog = () => backlog[i] as number;
+    });
+    const doc = new Y.Doc();
+    doc.on("update", (update: Uint8Array) => room.receive(author, syncUpdate(update)));
+    // Each falls behind with a different batch, so each needs a catch-up of its own.
+    for (let i = 0; i < watchers.length; i++) {
+      backlog[i] = BEHIND_BYTES + 1;
+      doc.getMap("m").set(`k${i}`, i);
+      advance(1);
+    }
+    backlog.fill(0);
+    const before = watchers.map((watcher) => watcher.sent.length);
+    const caughtUp = () =>
+      watchers.map((watcher, i) => watcher.sent.length > (before[i] as number));
+    advance(CATCH_UP_CHECK_MS);
+    expect(caughtUp()).toEqual([true, true, false, false]);
+    advance(CATCH_UP_CHECK_MS);
+    expect(caughtUp()).toEqual([true, true, true, true]);
+    for (const watcher of watchers) {
+      const copy = new Y.Doc();
+      applySent(copy, watcher.sent);
+      expect(copy.getMap("m").toJSON()).toEqual(doc.getMap("m").toJSON());
+    }
+    room.destroy();
+  });
+
+  it("stops looking once nobody is behind, and when the room closes", () => {
+    const { room, peers, slow, queued, advance } = roomWithSlowPeer("edit", "view");
+    const [author] = peers;
+    const doc = new Y.Doc();
+    doc.on("update", (update: Uint8Array) => room.receive(author, syncUpdate(update)));
+    queued.bytes = BEHIND_BYTES + 1;
+    doc.getMap("m").set("a", 1);
+    advance(0);
+    room.leave(slow);
+    advance(CATCH_UP_CHECK_MS);
+    doc.getMap("m").set("b", 2);
+    advance(0);
+    queued.bytes = 0;
+    advance(CATCH_UP_CHECK_MS * 10);
+    expect(slow.sent).toHaveLength(0);
+    room.destroy();
+  });
+});
+
 describe("Room whole board", () => {
   /** The document a client with nothing would have after reading `sent`. */
   const caughtUp = (sent: readonly Uint8Array[]) => {
@@ -655,6 +854,36 @@ describe("SyncClient connection handling", () => {
     // random() is 0.5, so each wait is 3/4 of the ceiling: 375, 750, 1500 ... then 11,250.
     expect(gaps.slice(0, 3)).toEqual([375, 750, 1500]);
     expect(Math.max(...gaps)).toBe(11_250);
+    done();
+  });
+
+  it("says the server is busy when it turns the connection away, and retries more slowly", () => {
+    const sim = new Simulation(1);
+    const attempts: number[] = [];
+    const statuses: string[] = [];
+    let busy = true;
+    const { client, done } = setup(sim, () => {
+      attempts.push(sim.now);
+      const socket = silentSocket(sim);
+      // Opened, then closed with why, as the realtime server turns people away.
+      sim.schedule(20, () => {
+        if (busy) socket.onclose?.(CloseCode.Busy);
+        else socket.onmessage?.(syncStep2(Y.encodeStateAsUpdate(new Y.Doc())));
+      });
+      return socket;
+    });
+    client.subscribe((status) => statuses.push(status));
+    sim.advance(30_000);
+    expect(client.status).toBe("busy");
+    // It stays "busy" while trying again, rather than flickering through "connecting".
+    expect(statuses.filter((status) => status !== "busy")).toEqual([]);
+    const gaps = attempts.slice(1).map((t, i) => t - (attempts[i] as number));
+    // Each wait is 3/4 of the ceiling, starting from the fourth attempt's: 3,000, then 6,000.
+    expect(gaps.slice(0, 2)).toEqual([3_020, 6_020]);
+
+    busy = false;
+    sim.advance(15_000);
+    expect(client.status).toBe("online");
     done();
   });
 });

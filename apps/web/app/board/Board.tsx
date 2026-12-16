@@ -378,6 +378,9 @@ function BoardStatus({ engine, board }: { engine: Engine; board: OpenBoard }) {
   let notice: string | null = null;
   if (status === "denied") {
     notice = "This link doesn't give access to this board. Ask whoever shared it for a new link.";
+  } else if (status === "busy") {
+    notice =
+      "The server is busy and can't take more people right now. Niro keeps trying; changes you make are kept in this browser and sent once it connects.";
   } else if (refusal !== null && board.role === "edit") {
     notice = "This board has reached its size limit, so it can't be edited any more.";
   } else if (readOnly && board.role === "edit") {

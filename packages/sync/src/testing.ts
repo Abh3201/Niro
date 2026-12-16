@@ -146,6 +146,11 @@ export class SimStorage {
 export class HostedSimServer {
   host: RoomHost;
   up = true;
+  /**
+   * Clients whose connections report a full queue, as a phone on a slow
+   * network would: the room stops sending them updates until they're out.
+   */
+  readonly congested = new Set<string>();
 
   constructor(
     private readonly sim: Simulation,
@@ -189,6 +194,7 @@ export class HostedSimServer {
           return true;
         },
         close: () => connection.close(),
+        backlog: () => (this.congested.has(connection.remote) ? Number.MAX_SAFE_INTEGER : 0),
       };
       const queued: Uint8Array[] = [];
       let lease: Lease | null = null;

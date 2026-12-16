@@ -72,7 +72,7 @@ The server now loads a board from Postgres when the first person opens it, and w
 - **Writes are debounced:** 2 s after the last change, and never more than 10 s after the first unwritten one. A drag is one row, not sixty a second. If the server crashes, at most that window is lost from the server, and any browser that had the board sends it back in the sync handshake when it reconnects.
 - **Compaction:** every 100 writes, the board's rows are replaced by one snapshot (`Y.encodeStateAsUpdate`), in one transaction. Loading reads snapshot and rows in one statement, so it can never see half a compaction.
 - **Leaving and shutting down:** when the last person leaves, the board is written at once and the room closed. Someone who arrives while that write is in flight keeps the room open. On SIGTERM the server closes every connection, writes every board, then exits.
-- **Failures:** a failed write is kept and retried every 5 s; the room stays live meanwhile. A board that can't be loaded refuses the connection (503) rather than handing out an empty room that would look like data loss.
+- **Failures:** a failed write is kept and retried every 5 s; the room stays live meanwhile. A board that can't be loaded turns the connection away (below) rather than handing out an empty room that would look like data loss.
 
 ## Limits
 
@@ -85,10 +85,12 @@ A whiteboard server has to say no sometimes. The starting values are guesses, wh
 | One message | 1 MB | Connection closed (1009). The browser reconnects and sends the change in its catch-up, which may be bigger |
 | Messages per connection | 200/s, bursts of 400 | Connection closed (4029). A token bucket: short bursts pass, a steady flood doesn't |
 | Bytes per connection | 1 MB/s, bursts of 4 MB | Same |
-| Connections to one board | 100 | Refused (503) before the WebSocket opens |
-| Open boards, together | 40 MB stored, about 1 GB in memory | Boards nobody has open are refused (503) until some close. A board in memory takes about 25 times its stored size, so this is the server's memory budget |
-| Connections to the server | 2,000 | Refused (503) before the WebSocket opens |
+| Connections to one board | 100 | Turned away: the WebSocket opens and closes at once with code 4503 and the reason (`room_full`) |
+| Open boards, together | 40 MB stored, about 1 GB in memory | Boards nobody has open are turned away (`server_full`) until some close. A board in memory takes about 25 times its stored size, so this is the server's memory budget |
+| Connections to the server | 2,000 | Turned away (`server_full`) |
 | One message from a viewer | 1 MB, catch-up included | Connection closed (1009). Viewers' changes are refused anyway, so only editors get the bigger first catch-up |
+
+Turned away, a browser shows "Server busy" rather than "Offline", and retries more slowly (from 2 to 4 s, up to 15 s) until it gets in. It has to be let in to be told: a browser can't read the HTTP status of a refused WebSocket upgrade, so a plain 503 looks to it, and to its user, exactly like a dropped connection ([decision 0019](../decisions/0019-slow-and-busy-connections.md)).
 
 Why read-only for everyone rather than refusing the one update that went over? A CRDT update can't be taken back once others may have it, and refusing single updates would leave copies that never agree again. Refusing everything after the line keeps every copy equal.
 

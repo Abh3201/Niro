@@ -4,6 +4,7 @@ import * as sync from "y-protocols/sync";
 import type * as Y from "yjs";
 import {
   awarenessMessage,
+  CloseCode,
   HEARTBEAT,
   MessageType,
   readSync,
@@ -17,9 +18,12 @@ import type { Socket } from "./socket";
  * - `online`: caught up; edits flow both ways as they happen.
  * - `offline`: the connection dropped; waiting to retry. Edits keep working
  *   locally and are sent on reconnect.
+ * - `busy`: the server turned the connection away for now (it has as many
+ *   people as it takes, or it is restarting). Retries come slower, and the
+ *   status stays until one gets through. Edits keep working locally.
  * - `denied`: the link doesn't grant access. No more retries.
  */
-export type SyncStatus = "connecting" | "online" | "offline" | "denied";
+export type SyncStatus = "connecting" | "online" | "offline" | "busy" | "denied";
 
 /** Thrown by `connect` when access is refused for good (a bad link, not an expired token). */
 export class AccessDenied extends Error {}
@@ -43,6 +47,12 @@ export interface SyncClientOptions {
 
 const BACKOFF_BASE_MS = 500;
 const BACKOFF_MAX_MS = 15_000;
+/**
+ * Turned away as busy, a client waits as if this were its fourth attempt in
+ * a row (2 to 4 s, then 4 to 8, up to the maximum): a full server needs
+ * people to leave, and everyone it turned away retrying at once would not help.
+ */
+const BUSY_ATTEMPT = 3;
 /** Above this many queued bytes, cursor updates are skipped; the next one replaces them. */
 const CONGESTED_BYTES = 64 * 1024;
 
@@ -146,7 +156,9 @@ export class SyncClient {
 
   private connect(): void {
     if (this.destroyed) return;
-    this.setStatus("connecting");
+    // After being turned away, "busy" is what the person needs to know
+    // until a connection gets through.
+    if (this.currentStatus !== "busy") this.setStatus("connecting");
     let result: Socket | Promise<Socket>;
     try {
       result = this.options.connect();
@@ -192,11 +204,11 @@ export class SyncClient {
       this.heardSinceBeat = true;
       this.receive(socket, data);
     };
-    socket.onclose = () => {
+    socket.onclose = (code) => {
       if (this.socket !== socket) return;
       this.detach();
       // Each retry calls `connect` again, which fetches a fresh token.
-      this.retry();
+      this.retry(code === CloseCode.Busy);
     };
   }
 
@@ -217,9 +229,10 @@ export class SyncClient {
     for (const id of others) awareness.meta.delete(id);
   }
 
-  private retry(): void {
+  private retry(busy = false): void {
     if (this.destroyed) return;
-    this.setStatus("offline");
+    this.setStatus(busy ? "busy" : "offline");
+    if (busy) this.attempt = Math.max(this.attempt, BUSY_ATTEMPT);
     // Exponential backoff with equal jitter (lab L3): half fixed, half random.
     const ceiling = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** this.attempt);
     const delay = ceiling / 2 + this.random() * (ceiling / 2);

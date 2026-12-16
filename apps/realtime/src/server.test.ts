@@ -101,6 +101,7 @@ describe("HTTP", () => {
     expect(text).toMatch(/\nniro_messages_sent_total [1-9]/);
     expect(text).toMatch(/\nniro_sent_bytes_total [1-9]/);
     expect(text).toContain("# TYPE niro_presence_batches_total counter\n");
+    expect(text).toContain("\nniro_fell_behind_total 0\n");
     expect(text).toContain('\nniro_connections_rejected_total{reason="room_full"} 0\n');
     expect(text).toContain('\nniro_flush_duration_seconds_bucket{le="+Inf"} 0\n');
   });
@@ -130,18 +131,18 @@ describe("upgrade", () => {
     expect(await h.upgradeStatus(`ws://${h.base}/elsewhere`)).toBe(404);
   });
 
-  it("refuses connections past the per-board limit, and takes them again once some leave", async () => {
+  it("turns away connections past the per-board limit, and takes them again once some leave", async () => {
     await restart({ limits: { connectionsPerRoom: 2 } });
     const first = await h.socket();
     await h.socket();
-    expect(await h.upgradeStatus(h.url(h.token()))).toBe(503);
+    expect(await h.upgradeStatus(h.url(h.token()))).toBe("room_full");
     // Other boards aren't affected.
     expect(await h.upgradeStatus(h.url(h.token("edit", OTHER_BOARD), OTHER_BOARD))).toBe(101);
 
     first.close();
     await closeCode(first);
     // The server sees the close a moment after the client does.
-    let status = 0;
+    let status: number | string = 0;
     for (let i = 0; i < 50 && status !== 101; i++) {
       status = await h.upgradeStatus(h.url(h.token()));
       if (status !== 101) await sleep(20);
@@ -149,12 +150,13 @@ describe("upgrade", () => {
     expect(status).toBe(101);
   });
 
-  it("refuses connections past the server-wide limit, on any board", async () => {
+  it("turns away connections past the server-wide limit, on any board", async () => {
     await restart({ limits: { connections: 2 } });
     await h.socket();
     await h.socket("edit", OTHER_BOARD);
-    expect(await h.upgradeStatus(h.url(h.token("edit", "board-third1"), "board-third1"))).toBe(503);
-    expect(await h.upgradeStatus(h.url(h.token()))).toBe(503);
+    const third = h.url(h.token("edit", "board-third1"), "board-third1");
+    expect(await h.upgradeStatus(third)).toBe("server_full");
+    expect(await h.upgradeStatus(h.url(h.token()))).toBe("server_full");
     const text = await (await fetch(`http://${h.base}/metrics`)).text();
     expect(text).toContain('niro_connections_rejected_total{reason="server_full"} 2');
   });
@@ -165,18 +167,20 @@ describe("upgrade", () => {
     ws.send(syncStep2(updateOf(2000)));
     await until(() => h.server.rooms.get(BOARD)?.doc.getMap("m").has("x") === true);
     // Another board would load: refused. The open one still takes people.
-    expect(await h.upgradeStatus(h.url(h.token("edit", OTHER_BOARD), OTHER_BOARD))).toBe(503);
+    expect(await h.upgradeStatus(h.url(h.token("edit", OTHER_BOARD), OTHER_BOARD))).toBe(
+      "server_full",
+    );
     expect(await h.upgradeStatus(h.url(h.token()))).toBe(101);
   });
 
-  it("answers 503 when the board can't be loaded", async () => {
+  it("turns connections away when the board can't be loaded", async () => {
     const failing: BoardStorage = {
       load: () => Promise.reject(new Error("database down")),
       append: () => Promise.resolve(),
       replace: () => Promise.resolve(),
     };
     await restart({ storage: failing, ...quiet });
-    expect(await h.upgradeStatus(h.url(h.token()))).toBe(503);
+    expect(await h.upgradeStatus(h.url(h.token()))).toBe("unavailable");
     expect(h.server.rooms.size).toBe(0);
   });
 

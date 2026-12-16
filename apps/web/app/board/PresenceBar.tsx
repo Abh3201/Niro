@@ -13,7 +13,13 @@ const STATUS_LABEL: Record<SyncStatus, string> = {
   online: "Live",
   connecting: "Connecting…",
   offline: "Offline",
+  busy: "Server busy",
   denied: "No access",
+};
+
+const STATUS_TITLE: Partial<Record<SyncStatus, string>> = {
+  offline: "Your changes are kept here and sent when the connection is back.",
+  busy: "The server can't take more people right now. Niro keeps trying; your changes are kept here and sent once it lets you in.",
 };
 
 /** Avatars shown before the rest are summed up as "+N". */
@@ -56,7 +62,13 @@ export function PresenceBar({
     <div className="presence">
       <div className="panel presence-bar">
         {account && <BoardTitle boardId={boardId} title={account.title} owned={owned} />}
-        <span className="status" data-status={status} data-testid="sync-status" role="status">
+        <span
+          className="status"
+          data-status={status}
+          data-testid="sync-status"
+          role="status"
+          title={STATUS_TITLE[status]}
+        >
           {STATUS_LABEL[status]}
         </span>
         {board.role === "view" && status !== "denied" && (
