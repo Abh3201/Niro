@@ -4,6 +4,7 @@ import {
   expectPixel,
   expectStatus,
   openBoard,
+  pixelAt,
   RED,
   TRANSPARENT,
   waitUntilLive,
@@ -64,6 +65,46 @@ test("an image added from a file shows for everyone, and people react to it", as
   await alice.page.getByTestId("react-like").click();
   await expect(alice.page.getByTestId("react-like")).toHaveAttribute("aria-pressed", "false");
   await expect(bob.page.getByTestId("react-like")).toContainText("1");
+
+  // The pills under the image can be clicked too: the image (200 by 150,
+  // centered at 640, 360) has its row of pills 6 pixels under it, the
+  // first starting at its left edge.
+  const pill = { x: 556, y: 453 };
+  await alice.page.mouse.click(pill.x, pill.y);
+  await expect(alice.page.getByTestId("react-like")).toHaveAttribute("aria-pressed", "true");
+  await expect(bob.page.getByTestId("react-like")).toContainText("2");
+  // Clicking a pill reacts; it doesn't change what's selected.
+  await expectStatus(alice.page, 1, 1);
+  await bob.page.mouse.click(pill.x, pill.y);
+  await expect(bob.page.getByTestId("react-like")).toHaveAttribute("aria-pressed", "false");
+  await expect(alice.page.getByTestId("react-like")).toContainText("1");
+
+  await alice.context.close();
+  await bob.context.close();
+});
+
+test("an image added offline goes on the board at once and uploads when back online", async ({
+  browser,
+}) => {
+  const alice = await person(browser);
+  const bob = await person(browser);
+  await openBoard(alice.page);
+  await bob.page.goto(alice.page.url());
+  await waitUntilLive(bob.page);
+
+  const png = await solidPng(alice.page, 200, 150, "#ef4444");
+  await alice.context.setOffline(true);
+  await alice.page
+    .getByTestId("image-file")
+    .setInputFiles({ name: "red.png", mimeType: "image/png", buffer: png });
+  await expectStatus(alice.page, 1, 1);
+  await expectPixel(alice.page, 640, 360, RED);
+  await expect(alice.page.getByTestId("image-notice")).toContainText("uploads when you're back");
+
+  await alice.context.setOffline(false);
+  // Bob gets the shape when Alice's connection is back, and the picture
+  // once it's uploaded (his first try may come too early; it's retried).
+  await expect.poll(() => pixelAt(bob.page, 640, 360), { timeout: 30_000 }).toEqual(RED);
 
   await alice.context.close();
   await bob.context.close();

@@ -116,7 +116,11 @@ export function Board({
       try {
         const image = await session.board.assets.upload(file);
         session.engine.insertImage(image.asset, image, at);
-        setImageNotice(null);
+        setImageNotice(
+          image.queued
+            ? "You're offline. The image is on the board and uploads when you're back online."
+            : null,
+        );
       } catch (error) {
         if (!(error instanceof ImageError)) console.error("Could not add the image", error);
         setImageNotice(

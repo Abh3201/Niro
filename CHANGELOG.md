@@ -14,7 +14,7 @@ The first release: a whiteboard you can run yourself and share by link.
 - Quick connect: a `+` beside each side of the selected note or shape adds a copy of it there (same size and style, no text), joined by an arrow, ready to write in; Ctrl/⌘ + an arrow key does the same, and more on the same side line up beside the first. Dragging a `+` draws an arrow from the shape.
 - A pen that follows pressure, and ignores the palm resting on a tablet.
 - Groups, and frames that hold and clip their contents.
-- Images: add one with the toolbar button, by pasting, or by dropping a file on the board. Files are kept by the realtime server, not in the board.
+- Images: add one with the toolbar button, by pasting, or by dropping a file on the board. Files are kept by the realtime server, not in the board. An image added offline goes on the board at once and uploads when the connection is back. Click a reaction under a shape to add or take back yours.
 - Copy, cut and paste shapes, within a board and between boards and tabs; pasted text becomes a text shape.
 - Snapping: a shape you move lines up with the edges and centers of other shapes, with guide lines; Alt turns it off.
 - Follow mode: click a collaborator's avatar to see what they see. A laser pointer (`K`) leaves a fading trail for everyone, including view-only visitors.
@@ -23,6 +23,9 @@ The first release: a whiteboard you can run yourself and share by link.
 - Images go on sticky notes too: an image pasted or added while one note is selected, or dropped on a note, is shrunk to fit it, set in its middle and moves with it. An image dragged onto a note joins it when it's no bigger than the note; copied strokes and images pasted onto a note join it the same way.
 - Text formatting for notes, shapes and text: font (sans, serif, mono, hand), size, bold, italic, underline, strikethrough, alignment across and down, and text color, from a panel under the selection or with Ctrl/⌘ + B, I, U (also while typing). The panel shows the first time text is selected, then folds into the `Aa` button in the selection bar; opening it again keeps it open (remembered per browser). It applies to a shape's whole text; a size set on a note is the largest, and longer text still shrinks to fit. Boards use schema 9.
 - Formatting on parts of the text: while typing, the panel and Ctrl/⌘ + B, I, U format the selected words, and alignment the selected paragraphs; with nothing selected, they're for what's typed next. A new line carries on in the style of the line before it. Formatting a selected shape still applies to all its text. New notes, shapes and text are written in Hand, now the Kalam handwriting font served with the app (SIL Open Font License); existing text keeps its font. Boards use schema 10.
+- With the caret inside a word and nothing selected, bold, italic and the other marks format that word.
+- SVG exports carry the Kalam font faces their text uses, and pin each line to its width, so they look the same opened anywhere.
+- Faster drawing on big boards: panning moves the last picture and draws only the strip that came into view, and an edit redraws only the area it changed (10,000 shapes: pan at 5% 30 → 5 ms, add a note 26 → 1.6 ms a frame).
 - Search: Ctrl/⌘ + F finds text in notes, shapes, text and frame names, outlines every match and steps through them with Enter.
 - Minimap: the whole board drawn small in the corner, with the part on screen outlined; click or drag it to move there, or hide it (the choice is remembered).
 - Presentation mode: Present in the `⋯` menu next to the zoom controls (Shift Alt P) steps through the frames in reading order with the arrow keys, Page Up and Down or the on-screen buttons. Others see who is presenting and can follow with one click.
