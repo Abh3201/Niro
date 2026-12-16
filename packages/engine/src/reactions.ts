@@ -1,6 +1,7 @@
-import { REACTION_NAMES, REACTIONS, type ReactionName, type Shape } from "@niro/doc";
-import type { Box } from "./geometry";
-import { shapeBounds } from "./shapes";
+import { REACTION_NAMES, REACTIONS, type ReactionName, type Shape, type ShapeId } from "@niro/doc";
+import type { Box, Point } from "./geometry";
+import type { Scene } from "./scene";
+import { hitShape, shapeBounds } from "./shapes";
 
 /**
  * Emoji reactions, drawn as a row of pills under a shape: one per reaction,
@@ -59,6 +60,33 @@ export interface PillColors {
   readonly fill: string;
   readonly border: string;
   readonly text: string;
+}
+
+/**
+ * The reaction pill under `p` (world coordinates), on the topmost shape
+ * showing one there: none when a shape is drawn over that spot, the pill
+ * is cut off by a frame, or pills are too small to show at `zoom`.
+ */
+export function pillAt(
+  scene: Scene,
+  p: Point,
+  zoom: number,
+): { readonly id: ShapeId; readonly reaction: ReactionName } | null {
+  if (PILL_HEIGHT * zoom < HIDE_BELOW_PX) return null;
+  const around = { minX: p.x, minY: p.y, maxX: p.x, maxY: p.y };
+  const here = scene.visible(around);
+  for (let i = here.length - 1; i >= 0; i--) {
+    const shape = here[i] as Shape;
+    if (!scene.visibleAt(shape.id, p)) continue;
+    for (const pill of reactionPills(shape)) {
+      const { box } = pill;
+      if (p.x >= box.minX && p.x <= box.maxX && p.y >= box.minY && p.y <= box.maxY)
+        return { id: shape.id, reaction: pill.reaction };
+    }
+    // Drawn over whatever is under it here.
+    if (hitShape(shape, p, 0)) return null;
+  }
+  return null;
 }
 
 /** Draws the shape's reactions. Expects the context in world coordinates. */

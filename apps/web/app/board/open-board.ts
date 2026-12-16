@@ -192,12 +192,17 @@ export async function openBoard(options: OpenBoardOptions): Promise<OpenBoard> {
   client.subscribe(followServer);
   // The browser knows before the backoff timer that the network is back.
   const onOnline = () => client.reconnectNow();
+  const assets = createAssets({ boardId, realtimeUrl, token: imageToken });
+  // Images added offline go as soon as the board's connection is back.
+  client.subscribe((status) => {
+    if (status === "online") void assets.flush();
+  });
   window.addEventListener("online", onOnline);
 
   return {
     store,
     comments,
-    assets: createAssets({ boardId, realtimeUrl, token: imageToken }),
+    assets,
     versions: createVersions({ boardId, realtimeUrl, token: imageToken }),
     presence,
     key,
@@ -221,6 +226,7 @@ export async function openBoard(options: OpenBoardOptions): Promise<OpenBoard> {
     destroy() {
       viewKeyListeners.clear();
       window.removeEventListener("online", onOnline);
+      assets.destroy();
       store.destroy();
       comments.destroy();
       presence.destroy();

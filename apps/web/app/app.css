@@ -212,6 +212,11 @@ body {
   top: 64px;
 }
 
+/* A labelled line's text bar goes under its line bar. */
+.line-panel ~ .text-panel {
+  top: 116px;
+}
+
 /* A menu opened from the selection bar goes over the bars under it. */
 .selection-panel:has(.menu-popover) {
   z-index: 6;

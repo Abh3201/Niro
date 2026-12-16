@@ -94,7 +94,17 @@ function MinimapView({ engine, onHide }: { engine: Engine; onHide: () => void })
         const h = Math.max(1.5, b.y - a.y);
         if (a.x + w < 0 || a.y + h < 0 || a.x > WIDTH || a.y > HEIGHT) continue;
         ctx.fillStyle = item.fill;
-        if (item.kind === "frame") {
+        if (item.kind === "line" && item.points) {
+          ctx.strokeStyle = item.fill;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          item.points.forEach((p, i) => {
+            const at = worldToOverview(fit, p);
+            if (i === 0) ctx.moveTo(at.x, at.y);
+            else ctx.lineTo(at.x, at.y);
+          });
+          ctx.stroke();
+        } else if (item.kind === "frame") {
           ctx.globalAlpha = 0.35;
           ctx.fillRect(a.x, a.y, w, h);
           ctx.globalAlpha = 1;

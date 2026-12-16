@@ -7,6 +7,7 @@ import {
   paragraphsIn,
   rangeTextStyle,
   shapeTextStyle,
+  wordAround,
 } from "./rich-text";
 
 const note = (patch: Partial<Shape>): Shape => ({
@@ -96,5 +97,22 @@ describe("inlinePatch and clearedBy", () => {
       size: null,
       align: null,
     });
+  });
+});
+
+describe("wordAround", () => {
+  it("finds the word the caret is inside of", () => {
+    expect(wordAround("hello world", 2)).toEqual([0, 5]);
+    expect(wordAround("hello world", 8)).toEqual([6, 11]);
+    expect(wordAround("one\ntwo three", 6)).toEqual([4, 7]);
+    expect(wordAround("naïve café", 2)).toEqual([0, 5]);
+  });
+
+  it("finds none at a word's edge, between words or at either end", () => {
+    expect(wordAround("hello world", 0)).toBeNull();
+    expect(wordAround("hello world", 5)).toBeNull();
+    expect(wordAround("hello world", 6)).toBeNull();
+    expect(wordAround("hello world", 11)).toBeNull();
+    expect(wordAround("a, b", 2)).toBeNull();
   });
 });

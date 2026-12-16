@@ -489,6 +489,16 @@ export class Interaction {
     }
   }
 
+  /** True when a press at `p` would take a selection handle or a quick-connect "+". */
+  onHandle(p: ToolPointer): boolean {
+    if (this.host.tool() !== "select" || this.host.doc.readOnly) return false;
+    const frame = this.frame();
+    return (
+      (frame !== null && handleAt(frame, this.host.camera(), p.screen) !== null) ||
+      this.connectAt(p) !== null
+    );
+  }
+
   /**
    * The quick-connect "+" under `p`: one of four beside the one note or
    * shape selected, when the board can be edited.
@@ -890,7 +900,7 @@ export class Interaction {
       points: [],
       from: null,
       to: null,
-      ...(type === "arrow" && this.host.arrowRoute?.() === "elbow" && { route: "elbow" as const }),
+      ...(type === "arrow" && routed(this.host.arrowRoute?.())),
       ...((type === "rectangle" || type === "ellipse") && this.outlineOf(type)),
       ...(takesTextStyle(type) && { font: NEW_TEXT_FONT }),
       ...geometry,
@@ -1010,6 +1020,10 @@ function textAt(at: Point): ShapePatch {
 }
 
 const penPoint = (p: ToolPointer): PenPoint => ({ ...p.world, pressure: p.pressure });
+
+/** The `route` field a new arrow takes: none for straight, the default. */
+const routed = (route: LineRoute | undefined): { route?: LineRoute } =>
+  route && route !== "straight" ? { route } : {};
 
 function defaultGeometry(type: ShapeTool, center: Point, geo?: Geo): ShapePatch {
   if (type === "line" || type === "arrow") {

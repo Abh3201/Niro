@@ -27,7 +27,8 @@ Both changes raise the board schema to 5, so older versions open such boards rea
 ## What this gives up
 
 - **Images that are no longer on the board stay stored.** Nothing removes a file when its last shape goes: the board's undo history, other people's offline copies and duplicates may bring it back, and knowing it's unused means decoding the board. The 50 MB cap bounds it per board; boards cost nothing to create, so it doesn't bound the server, the same as board storage today.
-- **Images need the server.** Adding one offline fails with a message; images already loaded stay on screen. A browser with a board saved offline but never online shows placeholders.
+- ~~Images need the server.~~ Since December 2026 an image added offline goes on the board at once: the browser works out its SHA-256, the id the server will give it, and keeps the file in the Cache API (so it survives a reload) until the server can be reached, trying when the board reconnects, on the browser's `online` event and every 5 to 60 s. Others see a placeholder until then. If the server then refuses it (too big, board full), the person is told and the shape stays as a placeholder. Without the Cache API or `crypto.subtle` (a page not served over HTTPS), adding offline still fails with a message. A browser with a board saved offline but never online shows placeholders for others' images.
+- **Reaction pills can be clicked** to give or take back that reaction, with the select tool on a board you can edit; a selection handle or quick-connect `+` over a pill wins.
 - **Images don't move between boards.** Copy and paste of shapes between boards doesn't exist yet; when it does, it has to upload the file to the new board.
 - **Animated GIFs show their first frame.** The board is a canvas.
 - **SVG export embeds images as PNG data URLs,** which can make big files.

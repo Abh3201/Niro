@@ -222,3 +222,25 @@ export function clearedBy(style: TextStylePatch): MarkPatch {
 
 /** Whether `patch` changes any mark. */
 export const isEmptyPatch = (patch: MarkPatch) => Object.keys(patch).length === 0;
+
+/**
+ * The word the caret at `index` is inside of: start and end, or null when
+ * it's at a word's edge or between words. Formatting with the caret in a
+ * word formats the word, as word processors do; at its edge, it's held
+ * for what's typed next.
+ */
+export function wordAround(text: string, index: number): readonly [number, number] | null {
+  if (index <= 0 || index >= text.length || typeof Intl.Segmenter !== "function") return null;
+  // Only the line the caret is on: segmenting a long text is wasted work.
+  const lineStart = text.lastIndexOf("\n", index - 1) + 1;
+  const next = text.indexOf("\n", index);
+  const lineEnd = next === -1 ? text.length : next;
+  const line = text.slice(lineStart, lineEnd);
+  const at = index - lineStart;
+  for (const segment of new Intl.Segmenter(undefined, { granularity: "word" }).segment(line)) {
+    const end = segment.index + segment.segment.length;
+    if (segment.index >= at) break;
+    if (end > at) return segment.isWordLike ? [lineStart + segment.index, lineStart + end] : null;
+  }
+  return null;
+}

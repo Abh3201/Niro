@@ -3,6 +3,7 @@ import {
   defaultAlign,
   editRuns,
   formatRuns,
+  isLinear,
   type MarkPatch,
   marksAt,
   marksForInsert,
@@ -25,6 +26,7 @@ import {
   rangeTextStyle,
   type TextStyle,
   type TextStylePatch,
+  wordAround,
 } from "./rich-text";
 import { shapeCenter } from "./shapes";
 import { textStylePatch } from "./structure";
@@ -176,7 +178,8 @@ export function readEditor(
  * two people typing in one shape both keep their text. Others' typing comes
  * in as it arrives, with this user's cursor kept on the same characters.
  *
- * Formatting applies to what's selected. With nothing selected it's held for
+ * Formatting applies to what's selected. With nothing selected and the
+ * caret inside a word, it applies to the word; elsewhere it's held for
  * what's typed next (as in word processors), except on an empty line, which
  * takes it at once so the line shows it; with no text at all, it's the
  * shape's own (docs/decisions/0014-rich-text.md).
@@ -371,8 +374,10 @@ export class TextEditor {
           start === end &&
           (start === 0 || text[start - 1] === "\n") &&
           (start === text.length || text[start] === "\n");
+        const word = start === end ? wordAround(text, start) : null;
         if (start < end) formats.push({ index: start, length: end - start, marks });
         else if (emptyLine) formats.push({ index: styleIndex(text, start), length: 1, marks });
+        else if (word) formats.push({ index: word[0], length: word[1] - word[0], marks });
         else
           this.pending = {
             index: start,
@@ -404,8 +409,7 @@ export class TextEditor {
       for (const f of formats) runs = formatRuns(text, runs, f.index, f.length, f.marks);
       const next: Shape = { ...shape, ...patch, ...(runs ? { textRuns: runs } : {}) };
       if (!runs) delete (next as { textRuns?: unknown }).textRuns;
-      const fitted =
-        next.type === "text" ? withHeight(next, this.host.layouts.fittedHeight(next)) : null;
+      const fitted = this.fit(next);
       // Formatting is an undo step of its own, apart from the typing around it.
       this.host.doc.checkpoint();
       this.host.transact((tx) => {
@@ -675,9 +679,19 @@ export class TextEditor {
     this.sync();
   }
 
-  /** A text shape's height for its text, keeping its top edge in place. */
+  /**
+   * A text shape's height for its text, keeping its top edge in place.
+   * Not a line's label, which stands in as a text shape but sizes itself.
+   */
   private fit(shape: Shape): ShapePatch | null {
-    return shape.type === "text" ? withHeight(shape, this.host.layouts.fittedHeight(shape)) : null;
+    if (shape.type !== "text" || this.isLabel(shape.id)) return null;
+    return withHeight(shape, this.host.layouts.fittedHeight(shape));
+  }
+
+  /** True when `id` is a line or arrow: its text is a label. */
+  private isLabel(id: ShapeId): boolean {
+    const stored = this.host.doc.get(id);
+    return stored !== undefined && isLinear(stored.type);
   }
 
   /** Someone else typed or formatted in this shape, or this user undid: show it. */
@@ -816,6 +830,8 @@ export class TextEditor {
     const k = unit * zoom; // screen pixels per CSS pixel
     const style = el.style;
     style.width = `${layout.width / unit}px`;
+    // A label hides the line under it while it's typed, as it does once drawn.
+    style.background = this.isLabel(shape.id) ? this.host.palette().frame.fill : "";
     const height = el.offsetHeight * k;
 
     // Top-left of the text in the shape's frame (text shapes from their top,

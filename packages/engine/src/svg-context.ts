@@ -69,7 +69,17 @@ export class SvgPath {
   }
 }
 
+/** How wide `text` is in CSS `font`, as canvas `measureText` says. */
+export type MeasureText = (font: string, text: string) => number;
+
 export class SvgContext {
+  /** Every CSS font text was set in. */
+  readonly fonts = new Set<string>();
+  /** Every character set, once each. */
+  private readonly chars = new Set<string>();
+
+  constructor(private readonly measure?: MeasureText) {}
+
   private state: State = {
     matrix: IDENTITY,
     fillStyle: "#000",
@@ -239,7 +249,16 @@ export class SvgContext {
     this.state.clips++;
   }
 
-  fillText(text: string, x: number, y: number): void {
+  fillText(text: string, x: number, y: number, maxWidth?: number): void {
+    const { font } = this.state;
+    this.fonts.add(font);
+    for (const char of text) this.chars.add(char);
+    let fit = "";
+    if (this.measure) {
+      const width = Math.min(this.measure(font, text), maxWidth ?? Number.POSITIVE_INFINITY);
+      if (width > 0 && Number.isFinite(width))
+        fit = ` textLength="${n(width)}" lengthAdjust="spacingAndGlyphs"`;
+    }
     const anchor =
       this.state.textAlign === "center"
         ? "middle"
@@ -247,7 +266,7 @@ export class SvgContext {
           ? "end"
           : "start";
     this.body.push(
-      `<text x="${n(x)}" y="${n(y)}" text-anchor="${anchor}" style="font:${xml(this.state.font)};white-space:pre"${this.paint("fill")}${this.matrixAttr()}>${xml(text)}</text>`,
+      `<text x="${n(x)}" y="${n(y)}" text-anchor="${anchor}"${fit} style="font:${xml(font)};white-space:pre"${this.paint("fill")}${this.matrixAttr()}>${xml(text)}</text>`,
     );
   }
 
@@ -263,15 +282,29 @@ export class SvgContext {
       );
   }
 
-  /** The finished document, showing `box` (in drawing coordinates) at `width` × `height`. */
+  /** Every character set in text so far, each once. */
+  get text(): string {
+    return [...this.chars].join("");
+  }
+
+  /**
+   * The finished document, showing `box` (in drawing coordinates) at
+   * `width` × `height`, with `css` (such as `@font-face` rules) in a style
+   * sheet of its own.
+   */
   toSvg(
     box: { x: number; y: number; w: number; h: number },
     width: number,
     height: number,
+    css = "",
   ): string {
     // Close clips left open by a missing restore.
     while (this.saved.length > 0) this.restore();
-    const defs = this.defs.length > 0 ? `<defs>${this.defs.join("")}</defs>` : "";
+    // CSS escapes rather than entities, which HTML (an SVG put in a page)
+    // wouldn't decode inside <style>.
+    const style = css ? `<style>${css.replace(/</g, "\\3c ").replace(/&/g, "\\26 ")}</style>` : "";
+    const inDefs = style + this.defs.join("");
+    const defs = inDefs ? `<defs>${inDefs}</defs>` : "";
     return (
       `<svg xmlns="http://www.w3.org/2000/svg" width="${n(width)}" height="${n(height)}" viewBox="${n(box.x)} ${n(box.y)} ${n(box.w)} ${n(box.h)}">` +
       `${defs}${this.body.join("")}</svg>`

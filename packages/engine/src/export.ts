@@ -1,11 +1,12 @@
 import type { Shape, ShapeId } from "@niro/doc";
+import type { FontUse } from "./font-embed";
 import { localPenPoints, strokeOutline, traceOutline } from "./freehand";
 import { type Box, unionBoxes } from "./geometry";
 import { paintShapes } from "./paint";
 import { drawnExtent, type Palette } from "./render";
 import type { Scene } from "./scene";
 import { withDescendants } from "./structure";
-import { SvgContext, SvgPath } from "./svg-context";
+import { type MeasureText, SvgContext, SvgPath } from "./svg-context";
 import type { TextLayout } from "./text";
 
 /** Space around what's exported, in world units. */
@@ -27,6 +28,8 @@ export interface ExportInput {
   readonly background: string;
   textLayout(shape: Shape): TextLayout | undefined;
   stroke(shape: Shape): Path2D | undefined;
+  /** Text widths for an SVG; by default a canvas's, where there is one. */
+  readonly measure?: MeasureText;
 }
 
 /** What gets drawn, in draw order, and the box around it, margin included. */
@@ -52,12 +55,34 @@ export function exportArea(input: ExportInput): { shapes: Shape[]; box: Box } | 
 
 /** The shapes as an SVG document, one unit to a pixel; null when there's nothing to export. */
 export function exportSvg(input: ExportInput): string | null {
+  const drawn = drawSvg(input);
+  return drawn ? drawn.svg.toSvg(drawn.view, drawn.view.w, drawn.view.h) : null;
+}
+
+/**
+ * The same, with the web fonts its text uses copied in by `fonts` (see
+ * font-embed.ts), so it looks the same opened anywhere.
+ */
+export async function exportSvgWithFonts(
+  input: ExportInput,
+  fonts: (use: FontUse) => Promise<string>,
+): Promise<string | null> {
+  const drawn = drawSvg(input);
+  if (!drawn) return null;
+  const { svg, view } = drawn;
+  const css = await fonts({ fonts: svg.fonts, text: svg.text }).catch(() => "");
+  return svg.toSvg(view, view.w, view.h, css);
+}
+
+function drawSvg(
+  input: ExportInput,
+): { svg: SvgContext; view: { x: number; y: number; w: number; h: number } } | null {
   const area = exportArea(input);
   if (!area) return null;
   const { shapes, box } = area;
   const w = box.maxX - box.minX;
   const h = box.maxY - box.minY;
-  const svg = new SvgContext();
+  const svg = new SvgContext(input.measure ?? browserMeasure());
   const ctx = svg as unknown as CanvasRenderingContext2D;
   ctx.fillStyle = input.background;
   ctx.fillRect(box.minX, box.minY, w, h);
@@ -73,7 +98,22 @@ export function exportSvg(input: ExportInput): string | null {
       return path as unknown as Path2D;
     },
   });
-  return svg.toSvg({ x: box.minX, y: box.minY, w, h }, w, h);
+  return { svg, view: { x: box.minX, y: box.minY, w, h } };
+}
+
+/** Text widths from a canvas, as the board measures them; none without a DOM. */
+function browserMeasure(): MeasureText | undefined {
+  if (typeof document === "undefined") return undefined;
+  const ctx = document.createElement("canvas").getContext("2d");
+  if (!ctx) return undefined;
+  let font = "";
+  return (wanted, text) => {
+    if (wanted !== font) {
+      ctx.font = wanted;
+      font = wanted;
+    }
+    return ctx.measureText(text).width;
+  };
 }
 
 /** The shapes as a PNG, at twice their size or as big as a canvas allows; null when there's nothing. */

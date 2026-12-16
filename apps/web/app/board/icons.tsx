@@ -263,13 +263,15 @@ export const MapIcon = () => (
   </Icon>
 );
 
-/** A straight or an elbowed arrow, for the route buttons. */
-export const RouteSampleIcon = ({ route }: { route: "straight" | "elbow" }) => (
+/** A straight, an elbowed or a curved arrow, for the route buttons. */
+export const RouteSampleIcon = ({ route }: { route: "straight" | "elbow" | "curve" }) => (
   <Icon>
     {route === "straight" ? (
       <path d="M4 15L16 5M12.5 5H16v3.5" />
-    ) : (
+    ) : route === "elbow" ? (
       <path d="M4 15h6V5h6M13 2.5L16 5l-3 2.5" />
+    ) : (
+      <path d="M4 15C10 15 10 5 16 5M13 2.5L16 5l-3 2.5" />
     )}
   </Icon>
 );

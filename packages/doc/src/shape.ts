@@ -17,10 +17,12 @@ import { readRuns, type TextRun } from "./text-runs";
  *    alignment and text color, per shape.
  * 10: formatting on parts of a shape's text (`textRuns`), and paragraph
  *    alignment, stored as Y.Text formatting attributes.
+ * 12: lines and arrows hold text (a label, formatted like a box's text), and
+ *     arrows can curve (`route: "curve"`).
  * 11: rectangles and ellipses can take other outlines (`geo`: diamond,
  *    triangle, cylinder and so on) and fill styles (`fill`).
  */
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 /** Shape ids are generated on the client and never reused. */
 export type ShapeId = string & { readonly __brand: "ShapeId" };
@@ -41,14 +43,16 @@ export const SHAPE_TYPES = [
 ] as const;
 export type ShapeType = (typeof SHAPE_TYPES)[number];
 
-/** Shapes that hold text: boxes, and frames (their name). Not lines, arrows, strokes or groups. */
+/** Shapes that hold text: boxes, frames (their name), and lines and arrows (a label). Not strokes, images or groups. */
 export function holdsText(type: ShapeType): boolean {
   return (
     type === "rectangle" ||
     type === "ellipse" ||
     type === "sticky" ||
     type === "text" ||
-    type === "frame"
+    type === "frame" ||
+    type === "line" ||
+    type === "arrow"
   );
 }
 
@@ -57,7 +61,14 @@ export function holdsText(type: ShapeType): boolean {
  * those that hold text, except frames, whose name is always set the same.
  */
 export function takesTextStyle(type: ShapeType): boolean {
-  return type === "rectangle" || type === "ellipse" || type === "sticky" || type === "text";
+  return (
+    type === "rectangle" ||
+    type === "ellipse" ||
+    type === "sticky" ||
+    type === "text" ||
+    type === "line" ||
+    type === "arrow"
+  );
 }
 
 /** Text shapes are set in the shape's own color; boxes have a text color of their own. */
@@ -169,10 +180,11 @@ export const THICKNESSES = ["thin", "medium", "thick"] as const;
 export type LineThickness = (typeof THICKNESSES)[number];
 
 /**
- * How an arrow is routed: straight between its ends, or with right angles
- * around the shapes it connects. Absent means straight.
+ * How an arrow is routed: straight between its ends, with right angles
+ * around the shapes it connects, or in a smooth curve leaving each shape
+ * square to its side. Absent means straight.
  */
-export const ROUTES = ["straight", "elbow"] as const;
+export const ROUTES = ["straight", "elbow", "curve"] as const;
 export type LineRoute = (typeof ROUTES)[number];
 
 /**
@@ -300,7 +312,8 @@ export interface Shape {
   readonly index: string;
   readonly color: ColorName;
   /**
-   * Plain text, `""` when there is none (always, on lines). Stored as a
+   * Plain text, `""` when there is none (always, on strokes, images and
+   * groups; on a line or arrow, its label). Stored as a
    * `Y.Text`, so two people typing in one shape both keep their characters:
    * change it with `Tx.editText`, never by replacing it.
    */
@@ -330,7 +343,7 @@ export interface Shape {
   readonly dash?: LineDash;
   readonly thickness?: LineThickness;
   readonly head?: LineHead;
-  /** Arrows only; present only when elbow. The path is worked out wherever the arrow is drawn, never stored. */
+  /** Arrows only; present only when elbow or curve. The path is worked out wherever the arrow is drawn, never stored. */
   readonly route?: LineRoute;
   /**
    * Rectangles and ellipses only: the outline, present only when not the

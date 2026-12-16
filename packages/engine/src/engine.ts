@@ -42,9 +42,10 @@ import {
   zoomAt,
 } from "./camera";
 import { copyShapes, pasteShapes } from "./clipboard";
-import { exportPng, exportSvg } from "./export";
+import { exportPng, exportSvg, exportSvgWithFonts } from "./export";
 import type { View } from "./follow";
 import { easeCamera, followCamera } from "./follow";
+import { embeddedFontCss } from "./font-embed";
 import { StrokePaths, strokeOutline, traceOutline } from "./freehand";
 import { geoOf, geoPolygon } from "./geo";
 import { type Box, type Point, unionBoxes, type Viewport } from "./geometry";
@@ -52,6 +53,14 @@ import { drawGrid } from "./grid";
 import { ImageCache, type ImageLoader } from "./images";
 import { InputController } from "./input";
 import { type EditorHost, Interaction, type ToolName } from "./interaction";
+import {
+  hasLabel,
+  LABEL_MAX_WIDTH,
+  LABEL_MIN_WIDTH,
+  labelBox,
+  labelCenter,
+  labelShape,
+} from "./labels";
 import { LaserTrails, laserAlpha } from "./laser";
 import { Layer } from "./layers";
 import { type Overview, overviewOf } from "./overview";
@@ -65,6 +74,7 @@ import {
   connectHandles,
   type Side,
 } from "./quick-connect";
+import { pillAt } from "./reactions";
 import { DARK_PALETTE, drawnExtent, LIGHT_PALETTE, type Palette } from "./render";
 import { clearedBy, isEmptyPatch, type TextStyle, type TextStylePatch } from "./rich-text";
 import { Scene } from "./scene";
@@ -498,18 +508,42 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
   /** A shape as drawn: an unnamed frame shows a placeholder name. */
   const labelled = (shape: Shape): Shape =>
     shape.type === "frame" && shape.text === "" ? { ...shape, text: FRAME_PLACEHOLDER } : shape;
+  /** Labels laid out unwrapped, to find how wide each wants to be (see `labelOf`). */
+  const labelProbes = new TextLayouts(fonts.measure, (font) => fonts.baseline(font));
+  /**
+   * A line's label, as the text shape it's laid out, drawn and edited as:
+   * as wide as its longest line, up to `LABEL_MAX_WIDTH`, centered on the line.
+   */
+  const labelOf = (line: Shape): Shape => {
+    const probe = labelProbes.get(labelShape(line, LABEL_MAX_WIDTH, 0));
+    let widest = 0;
+    for (const width of probe.widths) widest = Math.max(widest, width);
+    const width = Math.min(LABEL_MAX_WIDTH, Math.max(LABEL_MIN_WIDTH, Math.ceil(widest) + 1));
+    return labelShape(line, width, probe.height);
+  };
+  /** A shape as its text is laid out: a line's label stands in for the line. */
+  const textHost = (shape: Shape): Shape => (isLinear(shape.type) ? labelOf(shape) : shape);
   const textLayout = (shape: Shape) => {
     const drawn = labelled(shape);
-    return drawn.text === "" ? undefined : layouts.get(drawn);
+    return drawn.text === "" ? undefined : layouts.get(textHost(drawn));
   };
   // Text in a sticky note, box or ellipse shrinks to fit inside it; only a
-  // text shape's text and a frame's name can reach past the outline.
+  // text shape's text, a frame's name and a line's label reach past the outline.
   const sceneExtent = (shape: Shape) =>
     drawnExtent(
       shape,
-      shape.type === "text" || shape.type === "frame" ? textLayout(shape) : undefined,
+      shape.type === "text" || shape.type === "frame" || hasLabel(shape)
+        ? textLayout(shape)
+        : undefined,
     );
-  const scene = new Scene(doc, { extent: sceneExtent });
+  const labelHit = (shape: Shape, p: Point): boolean => {
+    if (!hasLabel(shape)) return false;
+    const layout = textLayout(shape);
+    if (!layout) return false;
+    const box = labelBox(labelCenter(shape), layout);
+    return p.x >= box.minX && p.x <= box.maxX && p.y >= box.minY && p.y <= box.maxY;
+  };
+  const scene = new Scene(doc, { extent: sceneExtent, hitsExtra: labelHit });
   let state: EngineState = {
     camera: options.camera ?? { x: 0, y: 0, zoom: 1 },
     viewport: { width: 0, height: 0 },
@@ -702,7 +736,10 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
   const editor = new TextEditor({
     container,
     doc,
-    shape: (id) => scene.get(id),
+    shape: (id) => {
+      const shape = scene.get(id);
+      return shape && textHost(shape);
+    },
     transact: (fn) => transact(doc, scene, fn),
     layouts,
     camera: () => state.camera,
@@ -728,6 +765,7 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
   const fontsLoaded = () => {
     fonts.clear();
     layouts.clear();
+    labelProbes.clear();
     scene.remeasure();
     editor.update();
     redrawAll();
@@ -1609,6 +1647,23 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     setSelection([shape.id]);
   };
 
+  /** The pointer is over a reaction pill it can press. */
+  let overPill = false;
+  /** The pointer pressing a pill, until it lets go. */
+  let pillPress: number | null = null;
+  const canReact = () => state.tool === "select" && !!options.userId && !doc.readOnly;
+
+  /** Gives or takes back the reaction whose pill is at `p`; false when there's none. */
+  const pressPill = (p: Point): boolean => {
+    const user = options.userId;
+    if (!canReact() || !user) return false;
+    const pill = pillAt(scene, p, state.camera.zoom);
+    if (!pill) return false;
+    const mine = scene.get(pill.id)?.reactions?.[pill.reaction]?.includes(user) ?? false;
+    command((tx) => tx.react(pill.id, pill.reaction, user, !mine));
+    return true;
+  };
+
   const toggleReaction = (reaction: ReactionName) => {
     const user = options.userId;
     const ids = state.selection;
@@ -1623,7 +1678,7 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     const shape = scene.get(id);
     if (!shape || !holdsText(shape.type) || doc.readOnly || isLocked(scene, id)) return;
     interaction.cancel();
-    editor.start(shape);
+    editor.start(textHost(shape));
   }
 
   const nudge = (dx: number, dy: number) => {
@@ -1861,7 +1916,8 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     }
     if (event.key === "Enter" && !event.shiftKey && state.selection.length === 1) {
       const id = state.selection[0] as ShapeId;
-      if (!holdsText(scene.get(id)?.type ?? "line")) return false;
+      const type = scene.get(id)?.type;
+      if (type === undefined || !holdsText(type)) return false;
       editText(id);
       return true;
     }
@@ -1933,14 +1989,33 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     zoomStep,
     resetZoom,
     primaryDragPans: () => state.tool === "hand",
-    toolDown: (pointer) => interaction.pointerDown(pointer),
-    toolMove: (pointer) => interaction.pointerMove(pointer),
-    toolUp: (pointer) => interaction.pointerUp(pointer),
-    toolHover: (pointer) => interaction.hover(pointer),
+    toolDown: (pointer) => {
+      // A press on a reaction pill gives or takes back that reaction,
+      // unless a selection handle or "+" is drawn over it.
+      if (!interaction.onHandle(pointer) && pressPill(pointer.world)) {
+        pillPress = pointer.pointerId;
+        return true;
+      }
+      return interaction.pointerDown(pointer);
+    },
+    toolMove: (pointer) => {
+      if (pillPress === null) interaction.pointerMove(pointer);
+    },
+    toolUp: (pointer) => {
+      if (pillPress === pointer.pointerId) pillPress = null;
+      else interaction.pointerUp(pointer);
+    },
+    toolHover: (pointer) => {
+      overPill =
+        canReact() &&
+        !interaction.onHandle(pointer) &&
+        pillAt(scene, pointer.world, state.camera.zoom) !== null;
+      interaction.hover(pointer);
+    },
     toolCancel: () => interaction.cancel(),
     doubleClick: (pointer) => interaction.doubleClick(pointer),
     keyDown,
-    toolCursor: () => interaction.cursor(),
+    toolCursor: () => (overPill ? "pointer" : interaction.cursor()),
     pointerMoved,
   });
 
@@ -2006,8 +2081,9 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
         image: imageOf,
       };
       if (format === "png") return exportPng(input);
-      const svg = exportSvg(input);
-      return Promise.resolve(svg === null ? null : new Blob([svg], { type: "image/svg+xml" }));
+      return exportSvgWithFonts(input, (use) => embeddedFontCss(use)).then((svg) =>
+        svg === null ? null : new Blob([svg], { type: "image/svg+xml" }),
+      );
     },
     setColorScheme(scheme) {
       colorScheme = scheme;

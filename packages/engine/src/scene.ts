@@ -36,6 +36,11 @@ export interface SceneOptions {
    * `shapeExtent`.
    */
   extent?: (shape: Shape) => Box;
+  /**
+   * True when `p` is on what a shape draws beyond its outline that counts
+   * for hits: a line's label. By default, nothing.
+   */
+  hitsExtra?: (shape: Shape, p: Point) => boolean;
 }
 
 /**
@@ -82,9 +87,11 @@ export class Scene {
   /** See `takeDamage`. */
   private damaged: Box[] = [];
   private damagedAll = false;
+  private readonly hitsExtra: ((shape: Shape, p: Point) => boolean) | undefined;
 
   constructor(doc: DocStore, options: SceneOptions = {}) {
     this.extent = options.extent ?? shapeExtent;
+    this.hitsExtra = options.hitsExtra;
     this.apply([...doc.all()].map((shape) => ({ kind: "added" as const, shape })));
   }
 
@@ -394,7 +401,7 @@ export class Scene {
       maxY: p.y + tolerance,
     };
     for (const shape of this.near(around)) {
-      if (hitShape(shape, p, tolerance)) {
+      if (hitShape(shape, p, tolerance) || this.hitsExtra?.(shape, p)) {
         if ((!accept || accept(shape)) && this.visibleAt(shape.id, p)) return shape;
       } else if (shape.type === "frame" && inside(shape, p) && this.visibleAt(shape.id, p)) {
         return undefined;
@@ -515,7 +522,7 @@ export class Scene {
   }
 
   /** True when `p` isn't cut off by any frame shape `id` is in. */
-  private visibleAt(id: ShapeId, p: Point): boolean {
+  visibleAt(id: ShapeId, p: Point): boolean {
     for (const frameId of this.framesAround(id)) {
       const frame = this.shapes.get(frameId);
       if (frame && !inside(frame, p)) return false;

@@ -1,4 +1,5 @@
-import type { Shape } from "@niro/doc";
+import { isLinear, type Shape } from "@niro/doc";
+import { linePoints } from "./elbow";
 import { type Box, type Point, unionBoxes } from "./geometry";
 import type { Palette } from "./render";
 import type { Scene } from "./scene";
@@ -7,8 +8,13 @@ import { shapeBounds } from "./shapes";
 /** One shape as the minimap draws it: a box and a color, in world units. */
 export interface OverviewItem extends Box {
   readonly fill: string;
-  /** Frames are drawn as faint boxes under what's in them; everything else as a solid one. */
-  readonly kind: "frame" | "shape";
+  /**
+   * Frames are drawn as faint boxes under what's in them, lines and arrows
+   * as a thin line through `points`, everything else as a solid box.
+   */
+  readonly kind: "frame" | "shape" | "line";
+  /** A line's path (bends and curves included), for kind "line". */
+  readonly points?: readonly Point[];
 }
 
 /** Everything on the board, boiled down for the minimap. */
@@ -31,11 +37,10 @@ export function overviewOf(scene: Scene, palette: Palette): Overview {
   for (const shape of scene.ordered()) {
     // A group is drawn through what's in it.
     if (shape.type === "group") continue;
-    items.push({
-      ...shapeBounds(shape),
-      fill: colorOf(shape, palette),
-      kind: shape.type === "frame" ? "frame" : "shape",
-    });
+    const box = shapeBounds(shape);
+    const fill = colorOf(shape, palette);
+    if (isLinear(shape.type)) items.push({ ...box, fill, kind: "line", points: linePoints(shape) });
+    else items.push({ ...box, fill, kind: shape.type === "frame" ? "frame" : "shape" });
   }
   return { bounds: unionBoxes(items), items };
 }
