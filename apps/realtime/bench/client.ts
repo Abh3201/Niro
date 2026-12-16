@@ -30,6 +30,7 @@ import {
   emptyStep1,
   emptyStep2,
   HEARTBEAT,
+  plain,
   readMessage,
   STEP1,
   STEP2,
@@ -226,7 +227,7 @@ function run(config: WorkerConfig): void {
       });
       ws.on("message", (data: Buffer) => {
         counted(data);
-        const decoder = decoding.createDecoder(data);
+        const decoder = decoding.createDecoder(plain(data));
         if (decoding.readVarUint(decoder) !== SYNC) return;
         const encoder = encoding.createEncoder();
         encoding.writeVarUint(encoder, SYNC);

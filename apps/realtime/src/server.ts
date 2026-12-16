@@ -1,14 +1,17 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket as NetSocket } from "node:net";
+import { deflateRawSync } from "node:zlib";
 import { countShapes } from "@niro/doc/yjs";
 import {
   BOARD_ID,
   type BoardStorage,
   CloseCode,
+  COMPRESSION_PARAM,
   isSyncStep2,
   type Lease,
   MemoryStorage,
+  MessageType,
   type Peer,
   PROTOCOL_VERSION,
   type Role,
@@ -33,6 +36,40 @@ const SOFT_BUFFER_BYTES = 256 * 1024;
 const HARD_BUFFER_BYTES = 8 * 1024 * 1024;
 /** How long a connection waits for its board to load before it's refused. */
 const LOAD_TIMEOUT_MS = 10_000;
+/**
+ * Messages this big or bigger go compressed to clients that ask (`z=1`):
+ * a whole board, a big paste, a crowded board's cursors. Smaller ones
+ * aren't worth the client's trip through its decompressor.
+ */
+const COMPRESS_FROM_BYTES = 8 * 1024;
+
+/**
+ * Compressed copies of messages, by message. The room sends one message
+ * object to everyone it's for, and keeps the encoded whole board for
+ * everyone who arrives with nothing, so each is compressed once.
+ */
+const compressedCopies = new WeakMap<Uint8Array, Uint8Array>();
+
+/**
+ * `data` as a `Compressed` message: deflate-raw at level 1, which shrinks
+ * a 3 MB board about 3 times in about 20 ms (level 6 would take 4 times as
+ * long for 10% less). `data` itself when compressing doesn't make it smaller.
+ */
+function compressed(data: Uint8Array): Uint8Array {
+  let copy = compressedCopies.get(data);
+  if (copy === undefined) {
+    const deflated = deflateRawSync(data, { level: 1 });
+    if (deflated.length + 1 < data.length) {
+      copy = new Uint8Array(deflated.length + 1);
+      copy[0] = MessageType.Compressed;
+      copy.set(deflated, 1);
+    } else {
+      copy = data;
+    }
+    compressedCopies.set(data, copy);
+  }
+  return copy;
+}
 
 /** Starting values from the plan, not measured yet: `/metrics` is how to tune them. */
 export interface Limits {
@@ -194,7 +231,18 @@ export function createRealtimeServer(options: RealtimeServerOptions): RealtimeSe
       new Counter("niro_received_bytes_total", "Bytes of messages from clients."),
     ),
     messagesOut: registry.add(new Counter("niro_messages_sent_total", "Messages to clients.")),
-    bytesOut: registry.add(new Counter("niro_sent_bytes_total", "Bytes of messages to clients.")),
+    bytesOut: registry.add(
+      new Counter(
+        "niro_sent_bytes_total",
+        "Bytes of messages to clients, as sent (compressed or not).",
+      ),
+    ),
+    bytesSaved: registry.add(
+      new Counter(
+        "niro_compression_saved_bytes_total",
+        "Bytes that compressing messages to clients that asked for it saved.",
+      ),
+    ),
     flushes: registry.add(
       new Counter("niro_flushes_total", "Writes to storage, by kind.", [
         { kind: "append" },
@@ -305,6 +353,22 @@ export function createRealtimeServer(options: RealtimeServerOptions): RealtimeSe
       "counter",
       "Messages of presence (cursors, selections) relayed, each to everyone on its board: at most one every 5 to 50 ms per board.",
       () => host.stats.presenceBatches,
+    ),
+  );
+  registry.add(
+    new Sampled(
+      "niro_whole_board_encodes_total",
+      "counter",
+      "Times a whole board was encoded for someone opening it with nothing, and kept for the next.",
+      () => host.stats.wholeBoardEncoded,
+    ),
+  );
+  registry.add(
+    new Sampled(
+      "niro_whole_board_reuses_total",
+      "counter",
+      "Times someone opening a board with nothing got the board as already encoded.",
+      () => host.stats.wholeBoardReused,
     ),
   );
   registry.add(
@@ -461,6 +525,7 @@ export function createRealtimeServer(options: RealtimeServerOptions): RealtimeSe
       return refuse("400 Bad Request", "bad_request");
     const boardId = url.searchParams.get("board") ?? "";
     if (!BOARD_ID.test(boardId)) return refuse("400 Bad Request", "bad_request");
+    const compress = url.searchParams.get(COMPRESSION_PARAM) === "1";
     const grant = verifyToken(options.secret, url.searchParams.get("token") ?? "");
     if (!grant || grant.boardId !== boardId || wasErased(boardId))
       return refuse("401 Unauthorized", "unauthorized");
@@ -503,7 +568,7 @@ export function createRealtimeServer(options: RealtimeServerOptions): RealtimeSe
           wss.handleUpgrade(req, socket, head, (ws) => {
             upgraded = true;
             socket.off("close", abandoned);
-            connect(ws, boardId, lease, grant.role, unreserve);
+            connect(ws, boardId, lease, grant.role, unreserve, compress);
           });
         },
         (error: unknown) => {
@@ -522,6 +587,7 @@ export function createRealtimeServer(options: RealtimeServerOptions): RealtimeSe
     lease: Lease,
     role: Role,
     unreserve: () => void,
+    compress: boolean,
   ): void {
     const room = lease.room;
     const boardSockets = sockets.get(boardId) ?? new Set<WebSocket>();
@@ -548,9 +614,11 @@ export function createRealtimeServer(options: RealtimeServerOptions): RealtimeSe
           return false;
         }
         if (droppable && ws.bufferedAmount > SOFT_BUFFER_BYTES) return false;
+        const payload = compress && data.length >= COMPRESS_FROM_BYTES ? compressed(data) : data;
         metrics.messagesOut.add();
-        metrics.bytesOut.add(data.length);
-        ws.send(data);
+        metrics.bytesOut.add(payload.length);
+        if (payload !== data) metrics.bytesSaved.add(data.length - payload.length);
+        ws.send(payload);
         return true;
       },
       close: (code, reason) => ws.close(code, reason),

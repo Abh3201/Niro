@@ -9,6 +9,7 @@ import {
   MessageType,
   readOnlyMessage,
   syncStep1,
+  syncStep2,
   syncUpdate,
 } from "./protocol";
 import { defaultSchedule, type Schedule } from "./schedule";
@@ -74,6 +75,17 @@ interface Member {
   missedPresence: boolean;
 }
 
+/** The whole board, encoded once for everyone who arrives with nothing, and what changed since. */
+interface WholeBoard {
+  /** A sync step 2 with the whole board. */
+  readonly message: Uint8Array;
+  /** Updates applied since `message` was encoded. */
+  readonly since: Uint8Array[];
+  sinceBytes: number;
+  /** `since` as one update message, once someone needed it. */
+  sinceMessage: Uint8Array | null;
+}
+
 interface PresenceEntry {
   /** y-protocols' clock: each new state from a client has a higher one. */
   clock: number;
@@ -121,11 +133,17 @@ export class Room {
     updateBatches: 0,
     /** Messages of presence sent out, each to every connection. */
     presenceBatches: 0,
+    /** Times the whole board was encoded for someone arriving with nothing. */
+    wholeBoardEncoded: 0,
+    /** Times such an encoding was sent again rather than made again. */
+    wholeBoardReused: 0,
   };
   private readonly members = new Map<Peer, Member>();
   private readOnlyReason: string | null = null;
   private readonly schedule: Schedule;
   private readonly now: () => number;
+
+  private whole: WholeBoard | null = null;
 
   /** Updates applied but not yet relayed, and the connection each came from. */
   private outbox: { update: Uint8Array; origin: unknown }[] = [];
@@ -234,6 +252,7 @@ export class Room {
     this.cancelPresence?.();
     clearInterval(this.expiry);
     this.outbox = [];
+    this.whole = null;
     this.members.clear();
     this.doc.off("update", this.queueUpdate);
     this.doc.destroy();
@@ -242,10 +261,7 @@ export class Room {
   private receiveSync(peer: Peer, member: Member, decoder: decoding.Decoder): void {
     const type = decoding.readVarUint(decoder);
     if (type === sync.messageYjsSyncStep1) {
-      const encoder = encoding.createEncoder();
-      encoding.writeVarUint(encoder, MessageType.Sync);
-      sync.readSyncStep1(decoder, encoder, this.doc);
-      peer.send(encoding.toUint8Array(encoder), false);
+      this.answerStep1(peer, decoding.readVarUint8Array(decoder));
       return;
     }
     if (type !== sync.messageYjsSyncStep2 && type !== sync.messageYjsUpdate)
@@ -269,6 +285,45 @@ export class Room {
     }
   }
 
+  /**
+   * Answers "here's what I have" with what the client is missing. A client
+   * with nothing (a first visit) gets the whole board, which is kept encoded
+   * for the next one: encoding a 10,000-shape board takes about 35 ms, and
+   * compressing it (`apps/realtime` does, for clients that ask) about 20.
+   * Changes since it was encoded follow it as one update, until they are a
+   * quarter of its size; then the next first visit encodes it again.
+   */
+  private answerStep1(peer: Peer, stateVector: Uint8Array): void {
+    // An empty state vector is one zero: no clients.
+    if (stateVector.length !== 1 || stateVector[0] !== 0) {
+      peer.send(syncStep2(Y.encodeStateAsUpdate(this.doc, stateVector)), false);
+      return;
+    }
+    let whole = this.whole;
+    if (whole) {
+      this.stats.wholeBoardReused++;
+    } else {
+      const message = syncStep2(Y.encodeStateAsUpdate(this.doc));
+      whole = { message, since: [], sinceBytes: 0, sinceMessage: null };
+      this.whole = whole;
+      this.stats.wholeBoardEncoded++;
+    }
+    peer.send(whole.message, false);
+    if (whole.since.length === 0) return;
+    whole.sinceMessage ??= syncUpdate(mergeMany(whole.since));
+    peer.send(whole.sinceMessage, false);
+  }
+
+  /** Keeps the encoded whole board current, or drops it once that costs more than encoding it again. */
+  private trackWholeBoard(update: Uint8Array): void {
+    const whole = this.whole;
+    if (!whole) return;
+    whole.since.push(update);
+    whole.sinceBytes += update.length;
+    whole.sinceMessage = null;
+    if (whole.sinceBytes > whole.message.length / 4 || whole.since.length > 1000) this.whole = null;
+  }
+
   private pendingBytes(): number {
     const { pendingStructs, pendingDs } = this.doc.store;
     return (pendingStructs?.update.length ?? 0) + (pendingDs?.length ?? 0);
@@ -277,6 +332,7 @@ export class Room {
   /** Every change to the document, whoever made it, waits here for the end of the turn. */
   private readonly queueUpdate = (update: Uint8Array, origin: unknown) => {
     if (this.destroyed) return;
+    this.trackWholeBoard(update);
     this.outbox.push({ update, origin });
     this.cancelRelay ??= this.schedule(0, () => {
       this.cancelRelay = null;

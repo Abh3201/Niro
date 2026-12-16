@@ -57,6 +57,39 @@ test("two editors on one link see each other's shapes, cursor and name", async (
   await alice.context.close();
 });
 
+test("someone opening a big board for the first time gets it compressed, and whole", async ({
+  browser,
+}) => {
+  const alice = await person(browser);
+  await openBoard(alice.page);
+  await alice.page.keyboard.press("n");
+  await alice.page.mouse.click(640, 360);
+  await expect(alice.page.getByTestId("text-editor")).toBeFocused();
+  // About 9.7 KB of text (a note takes up to 10,000 characters): over the
+  // size from which the server compresses.
+  const words = Array.from({ length: 1200 }, (_, i) => `word${i}`).join(" ");
+  await alice.page.keyboard.insertText(`${words} last-word`);
+  await alice.page.keyboard.press("Escape");
+  await expectStatus(alice.page, 1, 1);
+
+  const bob = await person(browser);
+  const compressed: number[] = [];
+  bob.page.on("websocket", (ws) =>
+    ws.on("framereceived", ({ payload }) => {
+      if (typeof payload !== "string" && payload[0] === 6) compressed.push(payload.length);
+    }),
+  );
+  await join(bob.page, alice.page.url());
+  await expectStatus(bob.page, 1, 0);
+  expect(compressed.length).toBeGreaterThan(0);
+  await bob.page.keyboard.press("Control+f");
+  await bob.page.getByTestId("search-input").fill("last-word");
+  await expect(bob.page.getByTestId("search-count")).toHaveText("1 of 1");
+
+  await bob.context.close();
+  await alice.context.close();
+});
+
 test("a view link shows the board live but can't change it", async ({ browser }) => {
   const editor = await person(browser);
   const viewer = await person(browser);

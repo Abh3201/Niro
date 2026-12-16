@@ -59,6 +59,7 @@ The first release: a whiteboard you can run yourself and share by link.
 - The web app can run on Vercel, on your own domain, with the realtime server elsewhere: [docs/deploy-vercel.md](docs/deploy-vercel.md).
 - Limits per board (shapes, size, people), limits for the whole realtime server (memory for open boards, people), and Prometheus metrics on the realtime server.
 - The realtime server batches what it sends: cursors from everyone on a board go out together at most every 5 to 50 ms, and edits that arrive together go out as one message. One server process now holds 200 people moving their cursors on one board with a sixth of a CPU core, where 100 used all of one before, and saving no longer stalls it while many people drag shapes. `pnpm bench:server` load-tests it ([decision 0017](docs/decisions/0017-server-batching.md)).
+- Opening a board is lighter: the realtime server encodes a board once for everyone opening it for the first time, and sends big messages compressed (about 3 times smaller) to browsers that can inflate them. Thirty people opening a 10,000-shape board at once now wait at most about 0.2 s, where it took up to a second, and download 1 MB each instead of 3 ([decision 0018](docs/decisions/0018-opening-boards.md)).
 
 ### Known limits
 

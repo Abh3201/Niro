@@ -1,6 +1,7 @@
 /** Test helpers: a realtime server on a free port, and browser tabs that connect to it. */
 import {
   type BoardStorage,
+  COMPRESSION_PARAM,
   fromWebSocket,
   type MemoryStorage,
   PROTOCOL_VERSION,
@@ -48,15 +49,20 @@ export class Harness {
   /**
    * A browser tab: a doc, presence and a SyncClient over a real WebSocket
    * (Node's built-in one). It reconnects to whichever server is current.
+   * With `compressed`, it asks for big messages compressed, as browsers do.
    */
-  tab(role: Role = "edit", board = BOARD): Tab {
+  tab(role: Role = "edit", board = BOARD, compressed = false): Tab {
     const doc = new Y.Doc();
     const awareness = new Awareness(doc);
     const client = new SyncClient({
       doc,
       awareness,
-      connect: () =>
-        fromWebSocket(new globalThis.WebSocket(this.url(this.token(role, board), board))),
+      connect: () => {
+        const url = this.url(this.token(role, board), board);
+        return fromWebSocket(
+          new globalThis.WebSocket(compressed ? `${url}&${COMPRESSION_PARAM}=1` : url),
+        );
+      },
     });
     let closed = false;
     const tab: Tab = {

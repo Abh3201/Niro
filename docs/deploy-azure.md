@@ -20,6 +20,7 @@ From Microsoft's [App Service limits](https://learn.microsoft.com/azure/azure-re
 
 - **5 WebSockets per instance.** Every browser tab on a board holds one, so at most **5 tabs on boards at once**, across all boards. This is the limit you'll hit first.
 - **60 CPU minutes per app per day.** Past that, the app is stopped and answers `403` until midnight UTC. Niro's realtime server is light, so a few people editing for an hour or two should fit; that's an estimate, not a measurement.
+- **165 MB of outgoing data per day,** across the region's free apps (unused data rolls over to the next day, until the month ends). Past it, the app answers `403` until midnight UTC. A first visit to a board downloads all of it, compressed: about 1 MB for a 10,000-shape board, a few KB for a small one. Browsers that have opened a board before get only what changed.
 - **No Always On.** An app nobody has used for 20 minutes is unloaded, and the next visit waits for it to start (tens of seconds). A free uptime monitor can keep it loaded: see [Keep the realtime server awake](#keep-the-realtime-server-awake). The realtime server writes every open board when it's stopped, so nothing is lost; browsers reconnect by themselves.
 - **1 GB of memory and 1 GB of disk**, shared by the plan. Niro's two apps take about 80 MB of disk. Step 4 caps the realtime server's open boards at about 250 MB of memory (`NIRO_MAX_OPEN_MB=10`).
 - **One instance.** That suits Niro, which allows only one realtime server per database anyway.
