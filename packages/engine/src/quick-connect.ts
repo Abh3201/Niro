@@ -3,6 +3,7 @@ import { type Camera, worldToScreen } from "./camera";
 import { type Box, type Point, rotateAround } from "./geometry";
 import type { Scene } from "./scene";
 import { shapeBounds, shapeCenter } from "./shapes";
+import { NEW_TEXT_FONT } from "./text";
 
 /**
  * Quick connect, as in Miro and Whimsical: a "+" beside each side of the
@@ -151,11 +152,13 @@ export function connectedPair(
     parentId: null,
     index: "a0",
     color: DEFAULT_COLOR.arrow,
+    // Its label, if one is typed later, looks like any new text.
+    font: NEW_TEXT_FONT,
     text: "",
     points: [],
     from: source.id,
     to: shape.id,
-    ...(route === "elbow" && { route }),
+    ...(route !== "straight" && { route }),
   };
   return { shape, arrow };
 }

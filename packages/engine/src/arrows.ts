@@ -1,4 +1,5 @@
 import { isLinear, type Shape, type ShapeId, type ShapePatch } from "@niro/doc";
+import { axisToward, curvePoints } from "./curve";
 import { type RouteEnd, routeElbow, setLinePath } from "./elbow";
 import { geoOf, geoPolygon, rayExit } from "./geo";
 import type { Point } from "./geometry";
@@ -62,6 +63,7 @@ export function resolveArrow(arrow: Shape, get: (id: ShapeId) => Shape | undefin
   const to = attached(arrow.to);
   if (!from && !to) return arrow;
   if (arrow.route === "elbow") return resolveElbow(arrow, from, to);
+  if (arrow.route === "curve") return resolveCurve(arrow, from, to);
 
   const start = from ? shapeCenter(from) : { x: arrow.x, y: arrow.y };
   const end = to ? shapeCenter(to) : { x: arrow.x + arrow.w, y: arrow.y + arrow.h };
@@ -117,6 +119,50 @@ function resolveElbow(arrow: Shape, from: Shape | undefined, to: Shape | undefin
     h: end.point.y - start.point.y,
   };
   setLinePath(drawn, routeElbow(start, end));
+  return drawn;
+}
+
+/**
+ * Where a curved arrow touches `shape`: on its outline, square to the side
+ * that faces `toward` (as a box's side; a rotated shape's too), a little
+ * off it. The curve leaves along `heading`.
+ */
+function curveEnd(shape: Shape, toward: Point): { point: Point; heading: Point } {
+  const c = shapeCenter(shape);
+  const box = shapeBounds(shape);
+  const hw = Math.max(1e-9, (box.maxX - box.minX) / 2);
+  const hh = Math.max(1e-9, (box.maxY - box.minY) / 2);
+  const vx = toward.x - c.x;
+  const vy = toward.y - c.y;
+  // The side the other end is more "beyond": compare in units of the box's half sizes.
+  const heading =
+    Math.abs(vx) / hw >= Math.abs(vy) / hh
+      ? { x: vx < 0 ? -1 : 1, y: 0 }
+      : { x: 0, y: vy < 0 ? -1 : 1 };
+  const reach = outlineDistance(shape, heading) + ATTACH_GAP;
+  return { point: { x: c.x + heading.x * reach, y: c.y + heading.y * reach }, heading };
+}
+
+/** A curved arrow with its ends on the shapes it's attached to, and its path recorded. */
+function resolveCurve(arrow: Shape, from: Shape | undefined, to: Shape | undefined): Shape {
+  const freeStart = { x: arrow.x, y: arrow.y };
+  const freeEnd = { x: arrow.x + arrow.w, y: arrow.y + arrow.h };
+  const startToward = to ? shapeCenter(to) : freeEnd;
+  const endToward = from ? shapeCenter(from) : freeStart;
+  const start = from
+    ? curveEnd(from, startToward)
+    : { point: freeStart, heading: axisToward(freeStart, startToward) };
+  const end = to
+    ? curveEnd(to, endToward)
+    : { point: freeEnd, heading: axisToward(freeEnd, endToward) };
+  const drawn = {
+    ...arrow,
+    x: start.point.x,
+    y: start.point.y,
+    w: end.point.x - start.point.x,
+    h: end.point.y - start.point.y,
+  };
+  setLinePath(drawn, curvePoints(start.point, start.heading, end.point, end.heading));
   return drawn;
 }
 

@@ -2,6 +2,7 @@ import type { Shape, ShapeId } from "@niro/doc";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { ATTACH_GAP, asDrawn, detachUnless, outlineDistance, resolveArrow } from "./arrows";
+import { linePoints } from "./elbow";
 import { hitShape, lineEnds, shapeCenter } from "./shapes";
 
 const shape = (id: string, patch: Partial<Shape> = {}): Shape => ({
@@ -57,6 +58,36 @@ describe("resolveArrow", () => {
     const resolved = resolveArrow(arrow({ from: left.id, to: right.id }), board(left, right));
     expect(resolved).toMatchObject({ x: 100 + ATTACH_GAP, y: 50, h: 0 });
     expect(resolved.x + resolved.w).toBeCloseTo(300 - ATTACH_GAP);
+  });
+
+  it("curves from the middle of the facing sides, square to them", () => {
+    const below = shape("below", { x: 300, y: 300, w: 100, h: 100 });
+    const resolved = resolveArrow(
+      arrow({ route: "curve", from: left.id, to: below.id }),
+      board(left, below),
+    );
+    // The other box is as far right as down, measured in half sizes: leave from the right side.
+    expect(resolved.x).toBeCloseTo(100 + ATTACH_GAP);
+    expect(resolved.y).toBeCloseTo(50);
+    // And arrive at its left side, which faces back.
+    expect(resolved.x + resolved.w).toBeCloseTo(300 - ATTACH_GAP);
+    expect(resolved.y + resolved.h).toBeCloseTo(350);
+    const path = linePoints(resolved);
+    expect(path.length).toBeGreaterThan(10);
+    expect(path[0]).toEqual({ x: resolved.x, y: resolved.y });
+    // It bends: it leaves sideways, though the other end is more down than across.
+    const second = path[1] as { x: number; y: number };
+    expect(Math.abs(second.y - resolved.y)).toBeLessThan(second.x - resolved.x);
+  });
+
+  it("curves to the top of a shape well below", () => {
+    const under = shape("under", { x: 0, y: 400, w: 100, h: 100 });
+    const resolved = resolveArrow(
+      arrow({ route: "curve", from: left.id, to: under.id }),
+      board(left, under),
+    );
+    expect(resolved).toMatchObject({ x: 50, y: 100 + ATTACH_GAP });
+    expect(resolved.y + resolved.h).toBeCloseTo(400 - ATTACH_GAP);
   });
 
   it("keeps a free end where it's stored and points the attached end at it", () => {

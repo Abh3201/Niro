@@ -481,7 +481,7 @@ describe("text formatting", () => {
     const { scene } = board([
       box("a", 0, 0, 10, 10, { type: "sticky", bold: true, font: "serif" }),
       box("b", 20, 0, 10, 10, { type: "text", bold: true, color: "red" }),
-      box("l", 40, 0, 10, 10, { type: "line" }),
+      box("l", 40, 0, 10, 10, { type: "freehand" }),
     ]);
     const style = sharedTextStyle(scene, [id("a"), id("b")]);
     expect(style).toMatchObject({
@@ -499,6 +499,15 @@ describe("text formatting", () => {
       textColor: "red",
     });
     expect(sharedTextStyle(scene, [id("a"), id("l")])).toBeNull();
+  });
+
+  it("formats a line's label once it has one", () => {
+    const { scene } = board([
+      box("bare", 0, 0, 100, 0, { type: "arrow" }),
+      box("said", 0, 50, 100, 0, { type: "line", text: "yes", italic: true }),
+    ]);
+    expect(sharedTextStyle(scene, [id("bare")])).toBeNull();
+    expect(sharedTextStyle(scene, [id("said")])).toMatchObject({ italic: true, boxes: false });
   });
 
   it("writes a box's text color, and a text shape's color", () => {

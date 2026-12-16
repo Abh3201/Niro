@@ -78,11 +78,17 @@ describe("readShape", () => {
     expect(text).not.toHaveProperty("valign");
     expect(text).not.toHaveProperty("textColor");
     expect(text).toMatchObject({ font: "serif", fontSize: 32, bold: true });
-    // Frames' names and lines take none of it.
-    for (const type of ["frame", "line"]) {
+    // Frames' names and strokes take none of it.
+    for (const type of ["frame", "freehand"]) {
       const read = readShape("s1", { ...styled, type });
       for (const key of ["font", "fontSize", "bold", "align", "valign", "textColor"])
         expect(read).not.toHaveProperty(key);
+    }
+    // A line's or arrow's label takes what text shapes do, centered unless told.
+    for (const type of ["line", "arrow"]) {
+      const read = readShape("s1", { ...styled, type, align: "center" });
+      expect(read).toMatchObject({ font: "serif", fontSize: 32, bold: true });
+      for (const key of ["align", "valign", "textColor"]) expect(read).not.toHaveProperty(key);
     }
   });
 
@@ -146,10 +152,13 @@ describe("readShape", () => {
     });
   });
 
-  it("reads text, and never gives a line any", () => {
+  it("reads text, and labels on lines and arrows, but never gives a stroke or a group any", () => {
     expect(readShape("s1", { ...valid, type: "text", text: "label" })?.text).toBe("label");
     expect(readShape("s1", { ...valid, text: 42 })?.text).toBe("");
-    expect(readShape("l1", { ...valid, type: "line", text: "x" })?.text).toBe("");
+    expect(readShape("l1", { ...valid, type: "line", text: "yes" })?.text).toBe("yes");
+    expect(readShape("a1", { ...valid, type: "arrow", text: "no" })?.text).toBe("no");
+    expect(readShape("f1", { ...valid, type: "freehand", text: "x" })?.text).toBe("");
+    expect(readShape("g1", { ...valid, type: "group", text: "x" })?.text).toBe("");
   });
 
   it("keeps positions and sizes within reach of double precision", () => {
@@ -196,7 +205,6 @@ describe("readShape: strokes and arrows", () => {
       w: -30,
       h: 40,
       rotation: 0,
-      text: "",
     });
     expect(readShape("a1", { ...arrow, from: "a1", to: 7 })).toMatchObject({
       from: null,

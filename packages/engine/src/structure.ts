@@ -201,7 +201,8 @@ export function textStyleTargets(scene: Scene, ids: Iterable<ShapeId>): Shape[] 
  */
 export function sharedTextStyle(scene: Scene, ids: Iterable<ShapeId>): TextStyle | null {
   const all = styleTargets(scene, ids);
-  const targets = textStyleTargets(scene, all);
+  // A line with no label yet has nothing to format: no text bar for it (until it's being written on).
+  const targets = textStyleTargets(scene, all).filter((s) => !isLinear(s.type) || s.text !== "");
   if (targets.length === 0 || targets.length !== all.length) return null;
   return mergeTextStyles(targets.map(shapeTextStyle));
 }

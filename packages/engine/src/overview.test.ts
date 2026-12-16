@@ -45,6 +45,18 @@ describe("overviewOf", () => {
     expect(overview.bounds).toEqual({ minX: 0, minY: -100, maxX: 1100, maxY: 300 });
   });
 
+  it("lists a line as its path, so a diagonal one isn't a solid box", () => {
+    const scene = new Scene(
+      memoryDoc([shape("l", { type: "arrow", color: "black", x: 0, y: 0, w: 300, h: 200 })]),
+    );
+    const [item] = overviewOf(scene, LIGHT_PALETTE).items;
+    expect(item?.kind).toBe("line");
+    expect(item?.points).toEqual([
+      { x: 0, y: 0 },
+      { x: 300, y: 200 },
+    ]);
+  });
+
   it("has no bounds for an empty board", () => {
     expect(overviewOf(new Scene(memoryDoc()), LIGHT_PALETTE).bounds).toBeNull();
   });
