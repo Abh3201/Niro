@@ -140,7 +140,9 @@ export class ShapeList {
     // application, which the board is.
     if (container.parentElement) container.after(this.element);
     else container.append(this.element);
-    this.write();
+    // Written a moment after the board opens, not before its first frame:
+    // on a big board, describing every shape takes a while.
+    this.changed();
   }
 
   /** Notes that the board changed. */

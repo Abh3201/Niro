@@ -2,6 +2,7 @@ import {
   compareOrder,
   type DocStore,
   effectiveParents,
+  isContainer,
   type Shape,
   type ShapeChange,
   type ShapeId,
@@ -12,6 +13,10 @@ import { type Box, type Point, unionBoxes } from "./geometry";
 import { hitShape, shapeBounds, shapeExtent, shapeIntersectsBox, toShapeFrame } from "./shapes";
 
 const NO_FRAMES: readonly ShapeId[] = [];
+/** Batches bigger than this build the tree again rather than change it in place. */
+const BULK_CHANGES = 256;
+/** Damaged boxes kept before giving up and calling it all. */
+const MAX_DAMAGE = 4096;
 
 /** A shape's entry in the spatial index. */
 interface Indexed {
@@ -72,6 +77,11 @@ export class Scene {
   /** Shapes drawn differently since the index was last brought up to date. */
   private readonly unindexed = new Set<ShapeId>();
   private readonly extent: (shape: Shape) => Box;
+  /** How many stored shapes name each id as their parent. */
+  private readonly refs = new Map<ShapeId, number>();
+  /** See `takeDamage`. */
+  private damaged: Box[] = [];
+  private damagedAll = false;
 
   constructor(doc: DocStore, options: SceneOptions = {}) {
     this.extent = options.extent ?? shapeExtent;
@@ -80,42 +90,159 @@ export class Scene {
 
   apply(changes: readonly ShapeChange[]): void {
     if (changes.length === 0) return;
-    let structural = false;
+    // A big batch (the board loading) is quicker to build in one go.
+    let rebuild = changes.length > BULK_CHANGES;
     const changed = new Set<ShapeId>();
+    /** Groups and frames that lost a shape: fitted again. */
+    const lost = new Set<ShapeId>();
     for (const change of changes) {
-      if (change.kind !== "added") this.unlink(change.previous);
+      if (change.kind !== "added") {
+        this.unlink(change.previous);
+        this.countRef(change.previous.parentId, -1);
+      }
       if (change.kind === "removed") {
         const { id } = change.previous;
+        if (!rebuild) rebuild = !this.detachLeaf(id, lost, changed);
         this.stored.delete(id);
         this.shapes.delete(id);
+        changed.delete(id);
         this.unindexed.add(id);
-        structural = true;
         continue;
       }
       const { shape } = change;
-      this.stored.set(shape.id, shape);
+      this.countRef(shape.parentId, 1);
+      if (change.kind === "added") {
+        this.stored.set(shape.id, shape);
+        if (!rebuild) rebuild = !this.attachLeaf(shape);
+      } else {
+        this.stored.set(shape.id, shape);
+        if (shape.parentId !== change.previous.parentId) rebuild = true;
+        else if (!rebuild && shape.index !== change.previous.index) this.resort(shape.id);
+      }
       this.link(shape);
       changed.add(shape.id);
-      if (
-        change.kind === "added" ||
-        shape.parentId !== change.previous.parentId ||
-        shape.index !== change.previous.index
-      )
-        structural = true;
     }
 
-    if (structural) {
+    if (rebuild) {
       this.rebuildTree();
       this.placeAll();
       this.order = null;
       this.ranks = null;
     } else {
-      this.place(changed);
-      // A drag changes positions, not the order: swap in the new snapshots
-      // instead of walking the tree again on every frame.
+      // Only some shapes changed, and the tree around them was updated in
+      // place: place just those, and what depends on them.
+      this.place(changed, lost);
+      // Swap in the new snapshots instead of walking the tree again.
       this.order &&= this.order.map((shape) => this.shapes.get(shape.id) ?? shape);
     }
     this.reindex();
+  }
+
+  /** Counts the stored shapes naming each parent, whether or not it exists. */
+  private countRef(parent: ShapeId | null, delta: number): void {
+    if (parent === null) return;
+    const count = (this.refs.get(parent) ?? 0) + delta;
+    if (count > 0) this.refs.set(parent, count);
+    else this.refs.delete(parent);
+  }
+
+  /**
+   * Puts a new shape into the tree and the draw order without building
+   * them again, when it can only be a leaf: nothing names it as parent.
+   * False when it can't be (then the tree is built again).
+   */
+  private attachLeaf(shape: Shape): boolean {
+    const { id } = shape;
+    if (this.parents.has(id) || this.refs.has(id)) return false;
+    const named = shape.parentId === null ? undefined : this.stored.get(shape.parentId);
+    const parent = named && isContainer(named.type) ? named.id : null;
+    this.parents.set(id, parent);
+    let siblings = this.children.get(parent);
+    if (!siblings) {
+      siblings = [];
+      this.children.set(parent, siblings);
+    }
+    const at = this.sortedPlace(siblings, shape);
+    siblings.splice(at, 0, id);
+    if (parent !== null) {
+      const around = this.framesAround(parent);
+      const inFrame = named?.type === "frame";
+      // Shapes in the same frames share one list (see `paintShapes`).
+      const sibling = siblings.find((other) => other !== id);
+      const frames = inFrame
+        ? (sibling && this.frames.get(sibling)) || [...around, parent]
+        : around;
+      if (frames.length > 0) this.frames.set(id, frames);
+    }
+    if (this.order) {
+      const ranks = this.rankMap();
+      const before = at > 0 ? lastDescendant(this, siblings[at - 1] as ShapeId) : parent;
+      const rank = before === null ? 0 : (ranks.get(before) ?? -1) + 1;
+      if (rank === 0 && before !== null) {
+        this.order = null;
+        this.ranks = null;
+        return true;
+      }
+      this.order.splice(rank, 0, shape);
+      for (let i = rank; i < this.order.length; i++) ranks.set((this.order[i] as Shape).id, i);
+    }
+    return true;
+  }
+
+  /**
+   * Takes a shape out of the tree and the draw order without building them
+   * again, when it holds nothing. Its group is fitted again (`lost`), and
+   * arrows attached to it placed again (`changed`). False when it can't be.
+   */
+  private detachLeaf(id: ShapeId, lost: Set<ShapeId>, changed: Set<ShapeId>): boolean {
+    const parent = this.parents.get(id);
+    if (parent === undefined || this.childrenOf(id).length > 0 || this.refs.has(id)) return false;
+    const siblings = this.children.get(parent);
+    const at = siblings?.indexOf(id) ?? -1;
+    if (!siblings || at < 0) return false;
+    siblings.splice(at, 1);
+    this.parents.delete(id);
+    this.frames.delete(id);
+    if (parent !== null) lost.add(parent);
+    for (const arrow of this.attached.get(id) ?? []) if (this.stored.has(arrow)) changed.add(arrow);
+    if (this.order) {
+      const ranks = this.rankMap();
+      const rank = ranks.get(id);
+      if (rank === undefined) {
+        this.order = null;
+        this.ranks = null;
+      } else {
+        this.order.splice(rank, 1);
+        ranks.delete(id);
+        for (let i = rank; i < this.order.length; i++) ranks.set((this.order[i] as Shape).id, i);
+      }
+    }
+    return true;
+  }
+
+  /** Moves shape `id` among its siblings after its order key changed. */
+  private resort(id: ShapeId): void {
+    const shape = this.stored.get(id) as Shape;
+    const siblings = this.children.get(this.parents.get(id) ?? null);
+    const at = siblings?.indexOf(id) ?? -1;
+    if (!siblings || at < 0) return;
+    siblings.splice(at, 1);
+    siblings.splice(this.sortedPlace(siblings, shape), 0, id);
+    // What's in it moves along in the draw order: put it together again.
+    this.order = null;
+    this.ranks = null;
+  }
+
+  /** Where `shape` goes in `siblings`, which are in order. */
+  private sortedPlace(siblings: readonly ShapeId[], shape: Shape): number {
+    let lo = 0;
+    let hi = siblings.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (compareOrder(this.stored.get(siblings[mid] as ShapeId) as Shape, shape) < 0) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
   }
 
   get(id: ShapeId): Shape | undefined {
@@ -199,9 +326,25 @@ export class Scene {
 
   /** Shapes whose drawn box overlaps `box`, in draw order: what to draw for a view of `box`. */
   visible(box: Box): Shape[] {
+    return this.visibleIn([box]);
+  }
+
+  /** Shapes whose drawn box overlaps any of `boxes`, in draw order, each once. */
+  visibleIn(boxes: readonly Box[]): Shape[] {
     const order = this.ordered();
-    const found = this.tree.search(box);
-    if (found.length === order.length) return [...order];
+    if (boxes.length === 1) {
+      const found = this.tree.search(boxes[0] as Box);
+      if (found.length === order.length) return [...order];
+      return this.inOrder(found);
+    }
+    const found: Indexed[] = [];
+    for (const box of boxes) for (const entry of this.tree.search(box)) found.push(entry);
+    return this.inOrder(found);
+  }
+
+  /** `found`'s shapes in draw order, each once. */
+  private inOrder(found: readonly Indexed[]): Shape[] {
+    const order = this.ordered();
     const ranks = this.rankMap();
     const marked = new Uint8Array(order.length);
     for (const entry of found) {
@@ -211,6 +354,18 @@ export class Scene {
     const result: Shape[] = [];
     for (let i = 0; i < order.length; i++) if (marked[i]) result.push(order[i] as Shape);
     return result;
+  }
+
+  /**
+   * Where the board may look different since the last call: the old and
+   * new drawn boxes of every shape that changed, was added or was removed.
+   * `all` when most of it changed (a load, fonts measured anew).
+   */
+  takeDamage(): { all: boolean; boxes: Box[] } {
+    const taken = { all: this.damagedAll, boxes: this.damaged };
+    this.damagedAll = false;
+    this.damaged = [];
+    return taken;
   }
 
   /** Shapes whose drawn box overlaps `box`, topmost first. For looking at a few shapes. */
@@ -286,24 +441,11 @@ export class Scene {
     const before = this.shapes.get(shape.id);
     this.shapes.set(shape.id, shape);
     // Placing everything again (after any change to the tree) mostly puts
-    // shapes back where they were: those keep their place in the index.
-    // An elbow arrow's path can change with its ends staying put (the shape
-    // it goes around grew), so it's always looked at again.
-    if (
-      before &&
-      !(shape.type === "arrow" && shape.route === "elbow") &&
-      before.x === shape.x &&
-      before.y === shape.y &&
-      before.w === shape.w &&
-      before.h === shape.h &&
-      before.rotation === shape.rotation &&
-      before.text === shape.text &&
-      before.textRuns === shape.textRuns &&
-      // A thicker line or a head at the other end covers a different box.
-      before.thickness === shape.thickness &&
-      before.head === shape.head &&
-      before.route === shape.route
-    )
+    // shapes back as they were: those keep their place in the index, and
+    // don't need drawing again. An elbow arrow's path can change with its
+    // ends staying put (the shape it goes around grew), so it's always
+    // looked at again.
+    if (before && !(shape.type === "arrow" && shape.route === "elbow") && sameShape(before, shape))
       return;
     this.unindexed.add(shape.id);
   }
@@ -314,7 +456,7 @@ export class Scene {
     this.reindex();
   }
 
-  /** Brings the index up to date with how shapes are now drawn. */
+  /** Brings the index up to date with how shapes are now drawn, and notes where they were and are as damaged. */
   private reindex(): void {
     if (this.unindexed.size === 0) return;
     // Most of the board changed (it just loaded): build the tree in one go.
@@ -329,11 +471,15 @@ export class Scene {
       }
       this.tree.load(entries);
       this.unindexed.clear();
+      this.damagedAll = true;
+      this.damaged = [];
       return;
     }
     for (const id of this.unindexed) {
       const shape = this.shapes.get(id);
       const entry = this.indexed.get(id);
+      // Drawn differently, so drawn again where it was, and where it is now.
+      if (entry) this.noteDamage(boxOf(entry));
       if (!shape) {
         if (entry) this.tree.remove(entry);
         this.indexed.delete(id);
@@ -348,12 +494,24 @@ export class Scene {
         entry.maxY === box.maxY
       )
         continue;
+      this.noteDamage(box);
       if (entry) this.tree.remove(entry);
       const next = { ...box, id };
       this.indexed.set(id, next);
       this.tree.insert(next);
     }
     this.unindexed.clear();
+  }
+
+  private noteDamage(box: Box): void {
+    if (this.damagedAll) return;
+    // Nobody is taking it (a scene that isn't drawn): stop keeping it.
+    if (this.damaged.length >= MAX_DAMAGE) {
+      this.damagedAll = true;
+      this.damaged = [];
+      return;
+    }
+    this.damaged.push(box);
   }
 
   /** True when `p` isn't cut off by any frame shape `id` is in. */
@@ -395,8 +553,11 @@ export class Scene {
     for (const id of groups) this.fitGroup(id);
   }
 
-  /** Places shapes whose stored geometry changed, with everything that depends on them. */
-  private place(changed: ReadonlySet<ShapeId>): void {
+  /**
+   * Places shapes whose stored geometry changed, with everything that
+   * depends on them, and fits again the groups in `lost` (they lost a shape).
+   */
+  private place(changed: ReadonlySet<ShapeId>, lost: ReadonlySet<ShapeId> = new Set()): void {
     // A frame that moved takes everything in it along.
     const moved = new Set<ShapeId>();
     for (const id of changed) {
@@ -419,6 +580,7 @@ export class Scene {
       if (arrow) this.placeArrow(arrow);
       moved.add(id);
     }
+    for (const id of lost) if (this.stored.has(id)) moved.add(id);
     this.fitGroups(moved);
   }
 
@@ -514,4 +676,36 @@ export class Scene {
 function inside(shape: Shape, p: Point): boolean {
   const local = toShapeFrame(shape, p);
   return Math.abs(local.x) <= shape.w / 2 && Math.abs(local.y) <= shape.h / 2;
+}
+
+/** The last shape drawn of `id` and what's in it. */
+function lastDescendant(scene: Scene, id: ShapeId): ShapeId {
+  let at = id;
+  for (;;) {
+    const inside = scene.childrenOf(at);
+    if (inside.length === 0) return at;
+    at = inside[inside.length - 1] as ShapeId;
+  }
+}
+
+const boxOf = (entry: Indexed): Box => ({
+  minX: entry.minX,
+  minY: entry.minY,
+  maxX: entry.maxX,
+  maxY: entry.maxY,
+});
+
+/**
+ * True when `a` and `b` draw the same: every field is the same value (or
+ * the same array or object, which snapshots share when unchanged).
+ */
+export function sameShape(a: Shape, b: Shape): boolean {
+  if (a === b) return true;
+  let count = 0;
+  for (const key in a) {
+    count++;
+    if (a[key as keyof Shape] !== b[key as keyof Shape]) return false;
+  }
+  for (const _ in b) count--;
+  return count === 0;
 }

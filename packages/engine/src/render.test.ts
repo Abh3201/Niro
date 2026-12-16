@@ -54,7 +54,10 @@ describe("drawShape", () => {
   it("draws an upright shape where it is, without moving the context", () => {
     const calls = draw(note, 1);
     expect(calls).not.toContain("save");
-    expect(calls).not.toContain("translate");
+    // The note itself is drawn without moving the context...
+    expect(calls.slice(0, calls.lastIndexOf("fillRect"))).not.toContain("translate");
+    // ...and each piece of text moves it there and back.
+    expect(count(calls, "translate")).toBe(2 * count(calls, "fillText"));
     // The shadow, the paper, then the text.
     expect(count(calls, "fillRect")).toBe(2);
     expect(calls).toContain("fillText");

@@ -410,21 +410,24 @@ function drawText(
       // Set at the size it was measured at and scaled down, so each piece
       // is as wide as `measure` said (see text.ts). `maxWidth` squeezes
       // one that still comes out wider, rather than letting it run on.
-      // Scaling back after is cheaper than save and restore, which add up
-      // when thousands of notes are on screen.
+      // Moving and scaling back after is cheaper than save and restore,
+      // which add up when thousands of notes are on screen.
+      // The move goes into the transform, which the browser keeps in
+      // doubles, rather than into the point, which it maps in floats:
+      // board coordinates divided by a small scale are big numbers, and
+      // their rounding put letters a pixel to one side or the other
+      // depending on where the board was when they were drawn.
       const k = style.size / MEASURE_SIZE;
+      const px = start + piece.x;
+      ctx.translate(px, base);
       ctx.scale(k, k);
       if (font !== style.font) {
         ctx.font = style.font;
         font = style.font;
       }
-      ctx.fillText(
-        shown,
-        (start + piece.x) / k,
-        base / k,
-        (piece.width + (i === last ? slack : 0)) / k,
-      );
+      ctx.fillText(shown, 0, 0, (piece.width + (i === last ? slack : 0)) / k);
       ctx.scale(1 / k, 1 / k);
+      ctx.translate(-px, -base);
       // Lines under or through the letters, at about where browsers draw
       // them for most fonts.
       if (!style.underline && !style.strike) return;
