@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { mergeMany, UpdateQueue } from "./merge";
+import { UpdateQueue } from "./merge";
 import { ReadOnlyReason } from "./protocol";
 import { Room } from "./room";
 import { defaultSchedule, type Schedule } from "./schedule";
@@ -58,9 +58,6 @@ export interface RoomHostOptions {
   onFlush?: (info: FlushInfo) => void;
   onError?: (error: unknown, boardId: string) => void;
 }
-
-/** Transaction origin for loading from storage: not a change to write back. */
-const LOADED = Symbol("niro.loaded");
 
 interface Entry {
   readonly boardId: string;
@@ -259,14 +256,11 @@ export class RoomHost {
       if (this.entries.get(entry.boardId) === entry) this.entries.delete(entry.boardId);
       throw error;
     }
-    const room = new Room({ schedule: this.schedule, now: this.now });
-    if (updates.length > 0) Y.applyUpdate(room.doc, mergeMany(updates), LOADED);
+    const room = new Room({ schedule: this.schedule, now: this.now, state: updates });
     entry.room = room;
     entry.appends = updates.length;
     entry.bytes = updates.reduce((sum, update) => sum + update.length, 0);
-    room.doc.on("update", (update: Uint8Array, origin: unknown) => {
-      if (origin !== LOADED) this.changed(entry, update);
-    });
+    room.doc.on("update", (update: Uint8Array) => this.changed(entry, update));
     this.checkLimits(entry);
     return room;
   }
