@@ -9,6 +9,7 @@ import {
   type FontName,
   type FontSize,
   HEADS,
+  type LineRoute,
   REACTION_NAMES,
   REACTIONS,
   ROUTES,
@@ -414,7 +415,6 @@ export function SelectionPanel({ engine }: { engine: Engine }) {
                 <StrokeSampleIcon width={[1, 2, 4][i]} />
               </button>
             ))}
-            <span className="divider" />
             {line.routable && (
               <>
                 <span className="divider" />
@@ -424,7 +424,7 @@ export function SelectionPanel({ engine }: { engine: Engine }) {
                     type="button"
                     aria-pressed={line.route === route}
                     aria-label={`${route} arrow`}
-                    title={route === "elbow" ? "Elbow: right angles around shapes" : "Straight"}
+                    title={ROUTE_TITLES[route]}
                     data-testid={`route-${route}`}
                     onClick={() => engine.setLineStyle({ route })}
                   >
@@ -471,6 +471,12 @@ const FILL_LABELS: Record<Fill, string> = {
   solid: "Fill: solid",
   light: "Fill: light, with an edge",
   none: "No fill, edge only",
+};
+
+const ROUTE_TITLES: Record<LineRoute, string> = {
+  straight: "Straight",
+  elbow: "Elbow: right angles around shapes",
+  curve: "Curved",
 };
 
 const FONT_LABELS: Record<FontName, string> = {

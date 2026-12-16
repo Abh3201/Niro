@@ -507,13 +507,26 @@ describe("YDocStore", () => {
     expect(doc.getMap<Y.Map<unknown>>("shapes").get("s1")?.get("text")).toBeInstanceOf(Y.Text);
   });
 
-  it("stores no text on lines", () => {
+  it("stores no text on strokes, but a label on lines and arrows", () => {
     const doc = new Y.Doc();
     const store = createYDocStore(doc);
-    store.transact((tx) => tx.add(rect("l1", { type: "line", text: "nope" })));
-    store.transact((tx) => tx.editText(id("l1"), 0, 0, "still no"));
-    expect(store.get(id("l1"))?.text).toBe("");
-    expect(doc.getMap<Y.Map<unknown>>("shapes").get("l1")?.has("text")).toBe(false);
+    store.transact((tx) => tx.add(rect("f1", { type: "freehand", text: "nope" })));
+    store.transact((tx) => tx.editText(id("f1"), 0, 0, "still no"));
+    expect(store.get(id("f1"))?.text).toBe("");
+    expect(doc.getMap<Y.Map<unknown>>("shapes").get("f1")?.has("text")).toBe(false);
+    store.transact((tx) => tx.add(rect("l1", { type: "line", text: "" })));
+    store.transact((tx) => tx.editText(id("l1"), 0, 0, "Yes"));
+    expect(store.get(id("l1"))?.text).toBe("Yes");
+  });
+
+  it("gives an arrow from before labels (no Y.Text) one when its label is first typed", () => {
+    const doc = new Y.Doc();
+    const store = createYDocStore(doc);
+    store.transact((tx) => tx.add(rect("a1", { type: "arrow" })));
+    // As schema 11 stored it: no text at all.
+    doc.getMap<Y.Map<unknown>>("shapes").get("a1")?.delete("text");
+    store.transact((tx) => tx.editText(id("a1"), 0, 0, "Next"));
+    expect(store.get(id("a1"))?.text).toBe("Next");
   });
 
   it("stores a stroke's points and an arrow's ends only on shapes that have them", () => {
@@ -551,7 +564,7 @@ describe("YDocStore", () => {
   });
 
   it("opens a board from a newer version read-only, whatever this version is", () => {
-    expect(SCHEMA_VERSION).toBe(11);
+    expect(SCHEMA_VERSION).toBe(12);
     const doc = new Y.Doc();
     doc.getMap("meta").set("schemaVersion", SCHEMA_VERSION + 1);
     expect(createYDocStore(doc).readOnly).toBe(true);

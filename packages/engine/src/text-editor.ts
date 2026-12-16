@@ -3,6 +3,7 @@ import {
   defaultAlign,
   editRuns,
   formatRuns,
+  isLinear,
   type MarkPatch,
   marksAt,
   marksForInsert,
@@ -408,8 +409,7 @@ export class TextEditor {
       for (const f of formats) runs = formatRuns(text, runs, f.index, f.length, f.marks);
       const next: Shape = { ...shape, ...patch, ...(runs ? { textRuns: runs } : {}) };
       if (!runs) delete (next as { textRuns?: unknown }).textRuns;
-      const fitted =
-        next.type === "text" ? withHeight(next, this.host.layouts.fittedHeight(next)) : null;
+      const fitted = this.fit(next);
       // Formatting is an undo step of its own, apart from the typing around it.
       this.host.doc.checkpoint();
       this.host.transact((tx) => {
@@ -679,9 +679,19 @@ export class TextEditor {
     this.sync();
   }
 
-  /** A text shape's height for its text, keeping its top edge in place. */
+  /**
+   * A text shape's height for its text, keeping its top edge in place.
+   * Not a line's label, which stands in as a text shape but sizes itself.
+   */
   private fit(shape: Shape): ShapePatch | null {
-    return shape.type === "text" ? withHeight(shape, this.host.layouts.fittedHeight(shape)) : null;
+    if (shape.type !== "text" || this.isLabel(shape.id)) return null;
+    return withHeight(shape, this.host.layouts.fittedHeight(shape));
+  }
+
+  /** True when `id` is a line or arrow: its text is a label. */
+  private isLabel(id: ShapeId): boolean {
+    const stored = this.host.doc.get(id);
+    return stored !== undefined && isLinear(stored.type);
   }
 
   /** Someone else typed or formatted in this shape, or this user undid: show it. */
@@ -820,6 +830,8 @@ export class TextEditor {
     const k = unit * zoom; // screen pixels per CSS pixel
     const style = el.style;
     style.width = `${layout.width / unit}px`;
+    // A label hides the line under it while it's typed, as it does once drawn.
+    style.background = this.isLabel(shape.id) ? this.host.palette().frame.fill : "";
     const height = el.offsetHeight * k;
 
     // Top-left of the text in the shape's frame (text shapes from their top,

@@ -272,10 +272,11 @@ describe("Interaction", () => {
     t.drag({ x: 0, y: 0 }, { x: 100, y: 100 });
     t.setTool("line");
     t.drag({ x: 200, y: 0 }, { x: 300, y: 0 });
-    const [rectangle] = [...t.doc.all()];
+    const [rectangle, line] = [...t.doc.all()];
 
+    // A line's text is its label.
     t.interaction.doubleClick(t.pointer({ x: 250, y: 0 }));
-    expect(t.editing()).toBeNull(); // lines hold no text
+    expect(t.editing()).toEqual({ id: line?.id });
     t.interaction.doubleClick(t.pointer({ x: 50, y: 50 }));
     expect(t.editing()).toEqual({ id: rectangle?.id });
     t.interaction.doubleClick(t.pointer({ x: 500, y: 500 }));

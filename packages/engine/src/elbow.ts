@@ -1,4 +1,5 @@
 import type { Shape } from "@niro/doc";
+import { axisToward, curvePoints } from "./curve";
 import type { Box, Point } from "./geometry";
 
 /**
@@ -217,16 +218,23 @@ export function setLinePath(shape: Shape, path: readonly Point[]): void {
 
 /**
  * The points a line or arrow runs through, ends included: two for a straight
- * one, more for an elbow arrow. An elbow arrow that's attached to shapes has
- * its path recorded when it's placed (`resolveArrow`); one that isn't is
- * routed here, between its ends, with nothing in the way.
+ * one, more for an elbow or curved arrow. An elbow or curved arrow that's
+ * attached to shapes has its path recorded when it's placed
+ * (`resolveArrow`); one that isn't is routed here, between its ends, with
+ * nothing in the way.
  */
 export function linePoints(shape: Shape): readonly Point[] {
   const known = drawnPaths.get(shape);
   if (known) return known;
   const a = { x: shape.x, y: shape.y };
   const b = { x: shape.x + shape.w, y: shape.y + shape.h };
-  if (shape.type !== "arrow" || shape.route !== "elbow") return [a, b];
+  if (shape.type !== "arrow" || shape.route === undefined || shape.route === "straight")
+    return [a, b];
+  if (shape.route === "curve") {
+    const curve = curvePoints(a, axisToward(a, b), b, axisToward(b, a));
+    drawnPaths.set(shape, curve);
+    return curve;
+  }
   const path = routeElbow(
     { point: a, heading: null, obstacle: null },
     { point: b, heading: null, obstacle: null },

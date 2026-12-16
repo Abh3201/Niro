@@ -53,6 +53,14 @@ import { drawGrid } from "./grid";
 import { ImageCache, type ImageLoader } from "./images";
 import { InputController } from "./input";
 import { type EditorHost, Interaction, type ToolName } from "./interaction";
+import {
+  hasLabel,
+  LABEL_MAX_WIDTH,
+  LABEL_MIN_WIDTH,
+  labelBox,
+  labelCenter,
+  labelShape,
+} from "./labels";
 import { LaserTrails, laserAlpha } from "./laser";
 import { Layer } from "./layers";
 import { type Overview, overviewOf } from "./overview";
@@ -500,18 +508,42 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
   /** A shape as drawn: an unnamed frame shows a placeholder name. */
   const labelled = (shape: Shape): Shape =>
     shape.type === "frame" && shape.text === "" ? { ...shape, text: FRAME_PLACEHOLDER } : shape;
+  /** Labels laid out unwrapped, to find how wide each wants to be (see `labelOf`). */
+  const labelProbes = new TextLayouts(fonts.measure, (font) => fonts.baseline(font));
+  /**
+   * A line's label, as the text shape it's laid out, drawn and edited as:
+   * as wide as its longest line, up to `LABEL_MAX_WIDTH`, centered on the line.
+   */
+  const labelOf = (line: Shape): Shape => {
+    const probe = labelProbes.get(labelShape(line, LABEL_MAX_WIDTH, 0));
+    let widest = 0;
+    for (const width of probe.widths) widest = Math.max(widest, width);
+    const width = Math.min(LABEL_MAX_WIDTH, Math.max(LABEL_MIN_WIDTH, Math.ceil(widest) + 1));
+    return labelShape(line, width, probe.height);
+  };
+  /** A shape as its text is laid out: a line's label stands in for the line. */
+  const textHost = (shape: Shape): Shape => (isLinear(shape.type) ? labelOf(shape) : shape);
   const textLayout = (shape: Shape) => {
     const drawn = labelled(shape);
-    return drawn.text === "" ? undefined : layouts.get(drawn);
+    return drawn.text === "" ? undefined : layouts.get(textHost(drawn));
   };
   // Text in a sticky note, box or ellipse shrinks to fit inside it; only a
-  // text shape's text and a frame's name can reach past the outline.
+  // text shape's text, a frame's name and a line's label reach past the outline.
   const sceneExtent = (shape: Shape) =>
     drawnExtent(
       shape,
-      shape.type === "text" || shape.type === "frame" ? textLayout(shape) : undefined,
+      shape.type === "text" || shape.type === "frame" || hasLabel(shape)
+        ? textLayout(shape)
+        : undefined,
     );
-  const scene = new Scene(doc, { extent: sceneExtent });
+  const labelHit = (shape: Shape, p: Point): boolean => {
+    if (!hasLabel(shape)) return false;
+    const layout = textLayout(shape);
+    if (!layout) return false;
+    const box = labelBox(labelCenter(shape), layout);
+    return p.x >= box.minX && p.x <= box.maxX && p.y >= box.minY && p.y <= box.maxY;
+  };
+  const scene = new Scene(doc, { extent: sceneExtent, hitsExtra: labelHit });
   let state: EngineState = {
     camera: options.camera ?? { x: 0, y: 0, zoom: 1 },
     viewport: { width: 0, height: 0 },
@@ -704,7 +736,10 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
   const editor = new TextEditor({
     container,
     doc,
-    shape: (id) => scene.get(id),
+    shape: (id) => {
+      const shape = scene.get(id);
+      return shape && textHost(shape);
+    },
     transact: (fn) => transact(doc, scene, fn),
     layouts,
     camera: () => state.camera,
@@ -730,6 +765,7 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
   const fontsLoaded = () => {
     fonts.clear();
     layouts.clear();
+    labelProbes.clear();
     scene.remeasure();
     editor.update();
     redrawAll();
@@ -1642,7 +1678,7 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     const shape = scene.get(id);
     if (!shape || !holdsText(shape.type) || doc.readOnly || isLocked(scene, id)) return;
     interaction.cancel();
-    editor.start(shape);
+    editor.start(textHost(shape));
   }
 
   const nudge = (dx: number, dy: number) => {
@@ -1880,7 +1916,8 @@ export function createEngine(container: HTMLElement, options: EngineOptions): En
     }
     if (event.key === "Enter" && !event.shiftKey && state.selection.length === 1) {
       const id = state.selection[0] as ShapeId;
-      if (!holdsText(scene.get(id)?.type ?? "line")) return false;
+      const type = scene.get(id)?.type;
+      if (type === undefined || !holdsText(type)) return false;
       editText(id);
       return true;
     }

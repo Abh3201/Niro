@@ -3,6 +3,7 @@ import { linePoints } from "./elbow";
 import { PEN_SIZE } from "./freehand";
 import { geoOf, geoPath, tracePath } from "./geo";
 import { type Box, boxFromPoints, type Point, rotateAround, unionBoxes } from "./geometry";
+import { labelBox, labelCenter } from "./labels";
 import { reactionsExtent } from "./reactions";
 import { shapeCenter, shapeExtent } from "./shapes";
 import {
@@ -117,6 +118,9 @@ function shapeBoxExtent(shape: Shape, layout?: TextLayout): Box {
     maxY: box.maxY + pad,
   };
   if (!layout || layout.rows.length === 0) return padded;
+  // A line's label sits halfway along it, upright.
+  if (isLinear(shape.type))
+    return unionBoxes([padded, labelBox(labelCenter(shape), layout)]) ?? padded;
   // Text is laid out in the shape's own frame, and turns with it.
   const c = shapeCenter(shape);
   const { height } = layout;
@@ -164,6 +168,7 @@ export function drawShape(
 ): void {
   if (isLinear(shape.type)) {
     drawLine(ctx, shape, palette.solid[shape.color]);
+    if (extras.text) drawLabel(ctx, shape, extras.text, palette);
     return;
   }
 
@@ -328,6 +333,25 @@ function drawLine(ctx: CanvasRenderingContext2D, shape: Shape, color: string): v
   ctx.fillStyle = color;
   if (endHead > 0) drawHead(ctx, last, ex, ey, endHead);
   if (startHead > 0) drawHead(ctx, first, sx, sy, startHead);
+}
+
+/**
+ * A line's label: its text, halfway along it, on a patch of board color
+ * that hides the line under the letters. In the line's color, like a text
+ * shape's text, unless parts of it are colored.
+ */
+function drawLabel(
+  ctx: CanvasRenderingContext2D,
+  shape: Shape,
+  text: ShapeText,
+  palette: Palette,
+): void {
+  if (largestSize(text.layout) * text.zoom < HIDE_TEXT_BELOW_PX) return;
+  const c = labelCenter(shape);
+  const box = labelBox(c, text.layout);
+  ctx.fillStyle = palette.frame.fill;
+  ctx.fillRect(box.minX, box.minY, box.maxX - box.minX, box.maxY - box.minY);
+  drawText(ctx, { ...shape, type: "text" }, text, palette, c.x, c.y);
 }
 
 /** A filled arrowhead with its tip at `tip`, `size` long toward `(dx, dy)`, the unit direction of the shaft. */
