@@ -102,29 +102,31 @@ export class PostgresStorage implements BoardStorage, AssetStorage, VersionStora
     return rows.map((row) => row.data);
   }
 
+  // Each write is one statement: one round trip to the database instead of
+  // four (BEGIN, two statements, COMMIT), and as atomic. The statements in
+  // a WITH run together; the foreign key is checked at the end of the
+  // statement, when the board's row exists.
+
   async append(boardId: string, update: Uint8Array): Promise<void> {
-    await this.transaction(async (client) => {
-      await client.query(
-        `INSERT INTO boards (id) VALUES ($1)
-         ON CONFLICT (id) DO UPDATE SET updated_at = now()`,
-        [boardId],
-      );
-      await client.query("INSERT INTO board_updates (board_id, data) VALUES ($1, $2)", [
-        boardId,
-        update,
-      ]);
-    });
+    await this.pool.query(
+      `WITH board AS (
+         INSERT INTO boards (id) VALUES ($1)
+         ON CONFLICT (id) DO UPDATE SET updated_at = now()
+       )
+       INSERT INTO board_updates (board_id, data) VALUES ($1, $2)`,
+      [boardId, update],
+    );
   }
 
   async replace(boardId: string, state: Uint8Array): Promise<void> {
-    await this.transaction(async (client) => {
-      await client.query(
-        `INSERT INTO boards (id, snapshot) VALUES ($1, $2)
-         ON CONFLICT (id) DO UPDATE SET snapshot = excluded.snapshot, updated_at = now()`,
-        [boardId, state],
-      );
-      await client.query("DELETE FROM board_updates WHERE board_id = $1", [boardId]);
-    });
+    await this.pool.query(
+      `WITH board AS (
+         INSERT INTO boards (id, snapshot) VALUES ($1, $2)
+         ON CONFLICT (id) DO UPDATE SET snapshot = excluded.snapshot, updated_at = now()
+       )
+       DELETE FROM board_updates WHERE board_id = $1`,
+      [boardId, state],
+    );
   }
 
   async put(
