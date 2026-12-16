@@ -111,6 +111,8 @@ export class RoomHost {
     updatesRefused: 0,
     updateBatches: 0,
     presenceBatches: 0,
+    wholeBoardEncoded: 0,
+    wholeBoardReused: 0,
   };
   private readonly schedule: Schedule;
   private readonly now: () => number;

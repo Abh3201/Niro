@@ -7,6 +7,9 @@
  *   Awareness  1  y-protocols awareness: cursors, selections, names
  *   Heartbeat  4  "still here"; the server answers each one with another
  *   ReadOnly   5  server to client: the board takes no more changes, and why
+ *   Compressed 6  server to client: another message, compressed with
+ *                 deflate-raw. Only to clients that asked, with `z=1` in
+ *                 the URL, and only big ones (a whole board, a big paste)
  *
  * Types 0 and 1 match y-websocket's, so its tools can read the traffic.
  */
@@ -24,7 +27,11 @@ export const MessageType = {
   Awareness: 1,
   Heartbeat: 4,
   ReadOnly: 5,
+  Compressed: 6,
 } as const;
+
+/** The query parameter a client adds to its connection's URL to receive `Compressed` messages. */
+export const COMPRESSION_PARAM = "z";
 
 /** Why a board stopped taking changes. */
 export const ReadOnlyReason = {
@@ -54,6 +61,15 @@ export function syncStep1(doc: Y.Doc): Uint8Array {
   const encoder = encoding.createEncoder();
   encoding.writeVarUint(encoder, MessageType.Sync);
   sync.writeSyncStep1(encoder, doc);
+  return encoding.toUint8Array(encoder);
+}
+
+/** Sync step 2: `update` is what the other side is missing. */
+export function syncStep2(update: Uint8Array): Uint8Array {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, MessageType.Sync);
+  encoding.writeVarUint(encoder, sync.messageYjsSyncStep2);
+  encoding.writeVarUint8Array(encoder, update);
   return encoding.toUint8Array(encoder);
 }
 

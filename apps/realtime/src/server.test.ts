@@ -265,6 +265,28 @@ describe("rooms", () => {
     expect(room?.stats.updatesRefused).toBe(refused + 1);
   });
 
+  it("sends big messages compressed to tabs that ask, and the board arrives whole either way", async () => {
+    const author = h.tab();
+    await until(() => author.client.status === "online");
+    const text = Array.from({ length: 3000 }, (_, i) => `note ${i} `).join("");
+    author.doc.getMap("m").set("text", text);
+    await until(() => h.server.rooms.get(BOARD)?.doc.getMap("m").get("text") === text);
+
+    const plain = h.tab("view");
+    const zipped = h.tab("view", BOARD, true);
+    await until(() => [plain, zipped].every((t) => t.doc.getMap("m").get("text") === text));
+    // And live changes still arrive, in order, after the compressed catch-up.
+    author.doc.getMap("m").set("after", 1);
+    await until(() => zipped.doc.getMap("m").get("after") === 1);
+
+    const metrics = await (await fetch(`http://${h.base}/metrics`)).text();
+    const saved = Number(/\nniro_compression_saved_bytes_total (\d+)/.exec(metrics)?.[1]);
+    expect(saved).toBeGreaterThan(text.length / 2);
+    // The author's empty board was encoded for it first; then once for both viewers.
+    expect(metrics).toContain("\nniro_whole_board_encodes_total 2\n");
+    expect(metrics).toContain("\nniro_whole_board_reuses_total 1\n");
+  });
+
   it("relays presence", async () => {
     const a = h.tab();
     const b = h.tab();

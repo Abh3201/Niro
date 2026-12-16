@@ -2,6 +2,8 @@ import { type CommentStore, createCommentStore } from "@niro/doc/comments";
 import { createYDocStore, type YDocStore } from "@niro/doc/yjs";
 import {
   AccessDenied,
+  COMPRESSION_PARAM,
+  canInflate,
   fromWebSocket,
   PROTOCOL_VERSION,
   type Role,
@@ -167,6 +169,8 @@ export async function openBoard(options: OpenBoardOptions): Promise<OpenBoard> {
       board: boardId,
       token: grant.token,
     });
+    // Big messages (the whole board, on a first visit) then come compressed, about 3 times smaller.
+    if (canInflate()) query.set(COMPRESSION_PARAM, "1");
     return fromWebSocket(new WebSocket(`${realtimeUrl}/ws?${query}`));
   };
   const client = new SyncClient({ doc, awareness, connect });

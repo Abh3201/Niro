@@ -6,7 +6,7 @@ import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { AccessDenied, SyncClient } from "./client";
 import { runScenario } from "./fuzz";
-import { MessageType, ReadOnlyReason, syncUpdate } from "./protocol";
+import { MessageType, ReadOnlyReason, syncStep1, syncUpdate } from "./protocol";
 import {
   MAX_PENDING_BYTES,
   type Peer,
@@ -448,6 +448,90 @@ describe("Room batching", () => {
     room.destroy();
   });
 });
+
+describe("Room whole board", () => {
+  /** The document a client with nothing would have after reading `sent`. */
+  const caughtUp = (sent: readonly Uint8Array[]) => {
+    const doc = new Y.Doc();
+    for (const message of sent) {
+      const decoder = decoding.createDecoder(message);
+      if (decoding.readVarUint(decoder) !== MessageType.Sync) continue;
+      if (decoding.readVarUint(decoder) === 0) continue; // a step 1 carries a state vector
+      Y.applyUpdate(doc, decoding.readVarUint8Array(decoder));
+    }
+    return doc;
+  };
+  const nothing = syncStep1(new Y.Doc());
+
+  /** A room whose author has written `count` keys. */
+  const roomWith = (count: number, ...roles: Role[]) => {
+    const { room, peers } = roomWithPeers("edit", ...roles);
+    const [author, ...others] = peers;
+    const doc = new Y.Doc();
+    doc.on("update", (update: Uint8Array) => room.receive(author as SlowPeer, syncUpdate(update)));
+    for (let i = 0; i < count; i++) doc.getMap("m").set(`k${i}`, `value ${i}`);
+    for (const peer of others) peer.sent.length = 0;
+    return { room, doc, others };
+  };
+
+  it("encodes the board once for everyone who arrives with nothing, and sends what changed since after it", () => {
+    const { room, doc, others } = roomWith(100, "view", "view", "view");
+    const [first, second, third] = others as [FakePeer, FakePeer, FakePeer];
+    room.receive(first, nothing);
+    room.receive(second, nothing);
+    expect(second.sent).toHaveLength(1);
+    expect(second.sent[0]).toBe(first.sent[0]);
+
+    doc.getMap("m").set("late", 1);
+    room.flush();
+    third.sent.length = 0;
+    room.receive(third, nothing);
+    // The same board, then one update with what changed.
+    expect(third.sent).toHaveLength(2);
+    expect(third.sent[0]).toBe(first.sent[0]);
+    for (const peer of [first, second, third])
+      expect(caughtUp(peer.sent).getMap("m").toJSON()).toEqual(doc.getMap("m").toJSON());
+    expect(room.stats.wholeBoardEncoded).toBe(1);
+    expect(room.stats.wholeBoardReused).toBe(2);
+    room.destroy();
+  });
+
+  it("encodes it again once what changed since is a quarter of its size", () => {
+    const { room, doc, others } = roomWith(100, "view", "view");
+    const [first, second] = others as [FakePeer, FakePeer];
+    room.receive(first, nothing);
+    for (let i = 0; i < 40; i++) doc.getMap("m").set(`k${i}`, `changed ${i}`);
+    room.receive(second, nothing);
+    expect(second.sent).toHaveLength(1);
+    expect(second.sent[0]).not.toBe(first.sent[0]);
+    expect(caughtUp(second.sent).getMap("m").toJSON()).toEqual(doc.getMap("m").toJSON());
+    expect(room.stats.wholeBoardEncoded).toBe(2);
+    room.destroy();
+  });
+
+  it("sends a client that has some of the board only what it lacks", () => {
+    const { room, doc, others } = roomWith(100, "view");
+    const [returning] = others as [FakePeer];
+    const copy = new Y.Doc();
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc));
+    doc.getMap("m").set("new", 1);
+    room.receive(returning, syncStep1(copy));
+    expect(returning.sent).toHaveLength(1);
+    expect((returning.sent[0] as Uint8Array).length).toBeLessThan(100);
+    Y.applyUpdate(copy, caughtUpUpdate(returning.sent[0] as Uint8Array));
+    expect(copy.getMap("m").toJSON()).toEqual(doc.getMap("m").toJSON());
+    expect(room.stats.wholeBoardEncoded).toBe(0);
+    room.destroy();
+  });
+});
+
+/** The update in a sync step 2 or update message. */
+function caughtUpUpdate(message: Uint8Array): Uint8Array {
+  const decoder = decoding.createDecoder(message);
+  decoding.readVarUint(decoder);
+  decoding.readVarUint(decoder);
+  return decoding.readVarUint8Array(decoder);
+}
 
 describe("Room limits", () => {
   it("closes a connection whose updates pile up waiting for ones that never arrive", () => {

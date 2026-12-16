@@ -383,7 +383,13 @@ async function drag(people: number, draggers: number, options: Options): Promise
   }
 }
 
-async function join(people: number, shapes: number, options: Options): Promise<Result> {
+/** `people` opening a board of `shapes` at once, for the first time; `compressed` as browsers that can inflate do. */
+async function join(
+  people: number,
+  shapes: number,
+  options: Options,
+  compressed = false,
+): Promise<Result> {
   const server = await Server.start();
   try {
     const board = "room-0000001";
@@ -392,7 +398,8 @@ async function join(people: number, shapes: number, options: Options): Promise<R
       ...Array.from({ length: people }, (): ClientSpec => ({ kind: "joiner", board })),
       { kind: "probe", board: "probe-000001", hz: 20 },
     ];
-    const crowd = await Crowd.start(server, clients, options.query);
+    const query = compressed ? { ...options.query, z: "1" } : options.query;
+    const crowd = await Crowd.start(server, clients, query);
     const cpuBefore = server.cpuSeconds();
     const bytesBefore = await server.metric("niro_sent_bytes_total");
     crowd.tell({ cmd: "measure" });
@@ -408,7 +415,7 @@ async function join(people: number, shapes: number, options: Options): Promise<R
     const stats = await crowd.stop();
     seeder.terminate();
     return {
-      scenario: `join-${people}x${shapes / 1000}k`,
+      scenario: `join-${people}x${shapes / 1000}k${compressed ? "-z" : ""}`,
       cpu: round((cpu / elapsed) * 100),
       rssMb: round(server.rssMb()),
       messagesOutPerSec: 0,
@@ -441,6 +448,7 @@ const scenarios: [string, () => Promise<Result>][] = [
   ["drag-100x5", () => drag(100, 5, options)],
   ["drag-100x20", () => drag(100, 20, options)],
   ["join-30x10k", () => join(30, 10_000, options)],
+  ["join-30x10k-z", () => join(30, 10_000, options, true)],
 ];
 
 const results: Result[] = [];

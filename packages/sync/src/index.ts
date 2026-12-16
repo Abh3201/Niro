@@ -11,6 +11,7 @@ export {
   awarenessMessage,
   BOARD_ID,
   CloseCode,
+  COMPRESSION_PARAM,
   HEARTBEAT,
   isSyncStep2,
   MessageType,
@@ -20,4 +21,4 @@ export {
   syncUpdate,
 } from "./protocol";
 export { type Peer, type Role, Room } from "./room";
-export { fromWebSocket, type Socket, type WebSocketLike } from "./socket";
+export { canInflate, fromWebSocket, type Socket, type WebSocketLike } from "./socket";

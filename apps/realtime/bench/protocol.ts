@@ -3,12 +3,14 @@
  * through the sync handshake and send cursors, without a Y.Doc each. See
  * packages/sync/src/protocol.ts for the real thing.
  */
+import { inflateRawSync } from "node:zlib";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 
 export const SYNC = 0;
 export const AWARENESS = 1;
 export const HEARTBEAT = 4;
+export const COMPRESSED = 6;
 export const STEP1 = 0;
 export const STEP2 = 1;
 export const UPDATE = 2;
@@ -53,7 +55,13 @@ export interface Received {
   states?: { clientId: number; json: string }[];
 }
 
-export function readMessage(data: Uint8Array): Received {
+/** The message itself: inflated, if it came compressed (clients that pass `z=1` get those). */
+export function plain(data: Uint8Array): Uint8Array {
+  return data[0] === COMPRESSED ? inflateRawSync(data.subarray(1)) : data;
+}
+
+export function readMessage(compressed: Uint8Array): Received {
+  const data = plain(compressed);
   const decoder = decoding.createDecoder(data);
   const type = decoding.readVarUint(decoder);
   if (type === SYNC) {

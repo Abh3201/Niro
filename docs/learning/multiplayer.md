@@ -23,6 +23,8 @@ When a browser connects, neither side knows what the other has. Both send a **st
 
 After that, each change is sent as it happens and relayed to everyone else in the room.
 
+A browser opening a board for the first time has nothing, so its state vector is empty and the room's answer is the whole board. The room keeps that answer for the next first visit, which then costs nothing to prepare, and browsers that support it get it compressed: about a third of the bytes ([decision 0018](../decisions/0018-opening-boards.md)).
+
 **The document is the queue.** There is no list of unsent edits to keep, persist or replay. Edits made offline are already in the document (and in IndexedDB); the next handshake finds them because the room's state vector doesn't cover them. That is why reconnecting is just "do the handshake again", and why it's safe to drop a connection at any moment.
 
 Compare lab L3, where the server put every edit in one order and clients kept a `pending` list. Yjs needs no central order: concurrent changes merge the same way whatever order they arrive in, so the server is only a relay and a meeting point, not a referee.
