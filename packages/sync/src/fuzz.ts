@@ -62,9 +62,22 @@ export async function runScenario(
 
   let edits = 0;
   let faults = 0;
+  // A stream of its own, so each seed's other events stay as they were.
+  const slow = createRandom(seed + 0x510e);
   const steps = random.int(20, 120);
   for (let step = 0; step < steps; step++) {
     await sim.advanceAsync(random.int(0, 300));
+    if (slow.chance(0.1) && live.size > 0) {
+      // Someone's connection backs up for a while: the server skips them,
+      // then sends what they missed.
+      const name = slow.pick([...live.keys()]);
+      server.congested.add(name);
+      log(`${sim.now} ${name}'s connection backs up`);
+      sim.schedule(slow.int(0, 3000), () => {
+        server.congested.delete(name);
+        log(`${sim.now} ${name}'s connection clears`);
+      });
+    }
     const names = [...live.keys()];
     const roll = random.next();
     const name = names.length > 0 ? random.pick(names) : null;
@@ -124,6 +137,7 @@ export async function runScenario(
 
   net.heal();
   storage.down = false;
+  server.congested.clear();
   server.restart();
   for (const name of [...saved.keys()]) restart(name);
   await sim.runUntilIdleAsync();

@@ -4,6 +4,7 @@ import type { AddressInfo, Socket as NetSocket } from "node:net";
 import { deflateRawSync } from "node:zlib";
 import { countShapes } from "@niro/doc/yjs";
 import {
+  BEHIND_BYTES,
   BOARD_ID,
   type BoardStorage,
   CloseCode,
@@ -26,12 +27,10 @@ import { CONTENT_TYPE, Counter, Histogram, Registry, Sampled } from "./metrics";
 import { TokenBucket } from "./rate";
 import { MemoryVersions, type VersionStorage } from "./versions";
 
-/** Queued bytes above which a connection's cursor updates are skipped. */
-const SOFT_BUFFER_BYTES = 256 * 1024;
 /**
- * Queued bytes above which a connection is dropped. A client that far behind
- * catches up faster by reconnecting: the sync handshake sends only what it's
- * missing, once, instead of every intermediate update.
+ * Queued bytes above which a connection is dropped: one that keeps asking
+ * for the whole board without reading it. Reconnecting, it gets only what
+ * it's missing.
  */
 const HARD_BUFFER_BYTES = 8 * 1024 * 1024;
 /** How long a connection waits for its board to load before it's refused. */
@@ -373,6 +372,30 @@ export function createRealtimeServer(options: RealtimeServerOptions): RealtimeSe
   );
   registry.add(
     new Sampled(
+      "niro_fell_behind_total",
+      "counter",
+      "Times a connection had so much queued that it stopped getting updates until it caught up.",
+      () => host.stats.fellBehind,
+    ),
+  );
+  registry.add(
+    new Sampled(
+      "niro_behind_skipped_bytes_total",
+      "counter",
+      "Bytes of updates not sent to connections that were behind.",
+      () => host.stats.skippedBytes,
+    ),
+  );
+  registry.add(
+    new Sampled(
+      "niro_behind_catch_up_bytes_total",
+      "counter",
+      "Bytes those connections got instead, as one update each with everything they missed, once caught up.",
+      () => host.stats.catchUpBytes,
+    ),
+  );
+  registry.add(
+    new Sampled(
       "niro_updates_refused_total",
       "counter",
       "Document updates refused: from viewers, or to read-only boards.",
@@ -506,6 +529,10 @@ export function createRealtimeServer(options: RealtimeServerOptions): RealtimeSe
   const editors = new WebSocketServer({ noServer: true, maxPayload: limits.documentBytes * 2 });
   const viewers = new WebSocketServer({ noServer: true, maxPayload: limits.messageBytes });
   const clients = () => [...editors.clients, ...viewers.clients];
+  // Connections turned away for now, opened only to be closed with why: a
+  // browser can't read an upgrade's HTTP status, so a 503 would look to
+  // it like a dropped connection, and to its user like being offline.
+  const refusals = new WebSocketServer({ noServer: true, clientTracking: false, maxPayload: 1024 });
 
   // Checked before the upgrade, so a refused client costs one HTTP response.
   // Browsers can't read the status, so the client learns of a bad link from
@@ -519,6 +546,13 @@ export function createRealtimeServer(options: RealtimeServerOptions): RealtimeSe
       metrics.rejected.inc({ reason });
       socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
     };
+    const turnAway = (reason: "room_full" | "server_full" | "shutting_down" | "unavailable") => {
+      metrics.rejected.inc({ reason });
+      refusals.handleUpgrade(req, socket, head, (ws) => {
+        ws.on("error", () => {});
+        ws.close(CloseCode.Busy, reason);
+      });
+    };
     const url = requestUrl(req);
     if (url?.pathname !== "/ws") return refuse("404 Not Found", "not_found");
     if (url.searchParams.get("v") !== String(PROTOCOL_VERSION))
@@ -529,13 +563,11 @@ export function createRealtimeServer(options: RealtimeServerOptions): RealtimeSe
     const grant = verifyToken(options.secret, url.searchParams.get("token") ?? "");
     if (!grant || grant.boardId !== boardId || wasErased(boardId))
       return refuse("401 Unauthorized", "unauthorized");
-    if (closing) return refuse("503 Service Unavailable", "shutting_down");
+    if (closing) return turnAway("shutting_down");
     const count = connections.get(boardId) ?? 0;
-    if (count >= limits.connectionsPerRoom) return refuse("503 Service Unavailable", "room_full");
-    if (connectionCount >= limits.connections)
-      return refuse("503 Service Unavailable", "server_full");
-    if (!host.isOpen(boardId) && host.openBytes >= limits.openBytes)
-      return refuse("503 Service Unavailable", "server_full");
+    if (count >= limits.connectionsPerRoom) return turnAway("room_full");
+    if (connectionCount >= limits.connections) return turnAway("server_full");
+    if (!host.isOpen(boardId) && host.openBytes >= limits.openBytes) return turnAway("server_full");
 
     connections.set(boardId, count + 1);
     connectionCount++;
@@ -552,7 +584,7 @@ export function createRealtimeServer(options: RealtimeServerOptions): RealtimeSe
             // The client gave up while the board loaded, or the server is stopping.
             lease.release();
             unreserve();
-            if (!socket.destroyed) refuse("503 Service Unavailable", "shutting_down");
+            if (!socket.destroyed) turnAway("shutting_down");
             return;
           }
           // ws answers a malformed upgrade itself and never calls back; the
@@ -575,7 +607,7 @@ export function createRealtimeServer(options: RealtimeServerOptions): RealtimeSe
           unreserve();
           metrics.storageErrors.inc();
           log(`could not load board ${boardId}`, error);
-          refuse("503 Service Unavailable", "unavailable");
+          if (!socket.destroyed) turnAway("unavailable");
         },
       )
       .catch((error: unknown) => log("upgrade failed", error));
@@ -613,7 +645,8 @@ export function createRealtimeServer(options: RealtimeServerOptions): RealtimeSe
           ws.terminate();
           return false;
         }
-        if (droppable && ws.bufferedAmount > SOFT_BUFFER_BYTES) return false;
+        // Cursors stop where the room stops sending document updates.
+        if (droppable && ws.bufferedAmount > BEHIND_BYTES) return false;
         const payload = compress && data.length >= COMPRESS_FROM_BYTES ? compressed(data) : data;
         metrics.messagesOut.add();
         metrics.bytesOut.add(payload.length);
@@ -622,6 +655,7 @@ export function createRealtimeServer(options: RealtimeServerOptions): RealtimeSe
         return true;
       },
       close: (code, reason) => ws.close(code, reason),
+      backlog: () => ws.bufferedAmount,
     };
     alive.set(ws, true);
     ws.on("pong", () => alive.set(ws, true));

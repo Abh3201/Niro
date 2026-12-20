@@ -52,6 +52,12 @@ export const CloseCode = {
   TooSlow: 4008,
   /** The client sent too many messages or bytes too fast. */
   RateLimited: 4029,
+  /**
+   * Turned away for now: the server or the board has as many connections
+   * as it takes, or the server is stopping, or can't reach its database.
+   * The reason says which. Retrying later will work.
+   */
+  Busy: 4503,
   /** The board was deleted. Reconnecting finds the link no longer works. */
   Erased: 4410,
 } as const;
