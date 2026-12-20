@@ -257,10 +257,16 @@ describe("RoomHost", () => {
     for (let i = 0; i < 5; i++) source.getMap("m").set(`k${i}`, i);
     storage.boards.set(BOARD, updates);
 
+    // In any order: each row waits in the document for the ones it builds on.
+    storage.boards.set("board-reversed", [...updates].reverse());
+
     const lease = host.acquire(BOARD);
+    const reversed = host.acquire("board-reversed");
     await sim.runUntilIdleAsync();
     expect((await lease).room.doc.getMap("m").toJSON()).toEqual(source.getMap("m").toJSON());
-    // Loading isn't a change: nothing to write back.
+    expect((await reversed).room.doc.getMap("m").toJSON()).toEqual(source.getMap("m").toJSON());
+    // Loading isn't a change: nothing to write back, nothing to relay.
     expect(host.unwritten).toBe(0);
+    expect(host.stats.updateBatches).toBe(0);
   });
 });
